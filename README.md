@@ -47,6 +47,7 @@ av1q uses the ffmpeg on your PATH by default. To run a specific build instead, p
 
 - [colorama](https://pypi.org/project/colorama/) for Windows terminal colors (`pip install colorama`). Works without it.
 - [FFVship](https://codeberg.org/Line-fr/Vship) powers the SSIMULACRA2 info scores. On Windows it downloads automatically on first run, picking the build that matches your GPU (NVIDIA, AMD, or generic Vulkan). Without it the SSIMULACRA2 column disappears and everything else works the same.
+- GPU VMAF scoring on NVIDIA cards. On Windows with an NVIDIA card, av1q downloads a second, small ffmpeg on first run (about 12 MB, checksum verified) and uses it only to compute VMAF scores on the card. In a first test that was about 1.8 times faster, with scores that match the CPU. No official ffmpeg build includes the GPU VMAF filter yet, so it comes from [av1q-gpu-vmaf](https://github.com/heyuforia/av1q-gpu-vmaf), built in the open from the official sources. Your encodes still use your own ffmpeg. If the download fails, or on any other card, VMAF is computed on the CPU as before.
 
 ## Usage
 

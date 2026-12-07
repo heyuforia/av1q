@@ -1,7 +1,8 @@
 """Where the external binaries come from: ffmpeg and ffprobe, where a
 build dropped into the av1q folder outranks PATH, and the tool binaries
-under <repo>/tools (FFVship, SvtAv1EncApp), each downloaded at a pinned
-version on the first run that finds none."""
+under <repo>/tools (FFVship, SvtAv1EncApp, and an ffmpeg that scores
+VMAF on an NVIDIA card), each downloaded at a pinned version on the
+first run that finds none."""
 
 import hashlib
 import os
@@ -18,6 +19,7 @@ from .util import run_cmd, suppress_win_error_dialog
 _ROOT = Path(__file__).resolve().parent.parent
 
 _ffvship_exe = False  # False = not probed yet; None = probed, absent
+_vmaf_cuda_exe = False  # False = not looked for yet; None = absent
 _ff_pair = None  # memo: (ffmpeg, ffprobe) commands, resolved once
 _ff_options = None  # memo: option names the resolved ffmpeg takes
 
@@ -37,6 +39,14 @@ _FFVSHIP_SHA256 = {  # per GPU build, keyed the way _gpu_vendor names it
     "Vulkan":
         "412ebf2be21ad3a3afec191d4156f9d45d00845e01044506703c26d10da3a659",
 }
+# No official ffmpeg build carries the libvmaf_cuda filter. This one is
+# built for av1q from the official sources, Windows only: one static
+# program that needs nothing beyond the NVIDIA driver.
+_VMAF_CUDA_VERSION = "9.1-r1"
+_VMAF_CUDA_URL = ("https://github.com/heyuforia/av1q-gpu-vmaf/releases/"
+                  "download/{version}/ffmpeg-vmaf-cuda-{version}-win64.zip")
+_VMAF_CUDA_SHA256 = (
+    "691e768ea3e271b4746d9318244a7f3099750b35ee0577e6b3eec8b477d6ffc0")
 _ENCODER_VERSION = "4.0.1"
 _ENCODER_RELEASE = ("https://github.com/nekotrix/SVT-AV1-Essential/"
                     f"releases/tag/v{_ENCODER_VERSION}-Essential")
@@ -423,6 +433,78 @@ def find_ffvship_optional():
             or _download_ffvship(_ROOT / "tools" / "FFVship")
         )
     return _ffvship_exe
+
+
+def _download_vmaf_cuda(dest):
+    """First-run fetch of the pinned GPU scoring build into dest/, on a
+    Windows machine with an NVIDIA card: libvmaf_cuda is CUDA only, and
+    the pinned build is a Windows program.
+
+    The release zip holds the program as ffmpeg.exe beside its licence
+    texts. Only the program is kept, under the name the lookup asks
+    for: named ffmpeg beside an ffprobe, it would be taken for the main
+    build (_resolve_ff). Returns the exe path, or None with the reason
+    printed: scoring falls back to the CPU, so a dead network or a
+    deleted release must never break the pipeline.
+    """
+    import io
+    import zipfile
+
+    if sys.platform != "win32" or _gpu_vendor() != "nvidia":
+        return None
+    name = f"ffmpeg-vmaf-cuda-{_VMAF_CUDA_VERSION}.exe"
+    exe = dest / name
+    staged = _staging_path(dest, name)
+    try:
+        data = _fetch_pinned(
+            _VMAF_CUDA_URL.format(version=_VMAF_CUDA_VERSION),
+            "GPU VMAF ffmpeg", _VMAF_CUDA_SHA256,
+        )
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            members = [
+                m for m in z.infolist()
+                if not m.is_dir() and Path(m.filename).name == "ffmpeg.exe"
+            ]
+            if len(members) != 1:
+                raise ValueError("no single ffmpeg.exe in the archive")
+            dest.mkdir(parents=True, exist_ok=True)
+            staged.write_bytes(z.read(members[0]))
+        staged.replace(exe)
+        return exe
+    except Exception as e:
+        # As in _download_ffvship: a run launched beside this one
+        # installed the same build first and may be running it.
+        if exe.is_file():
+            return exe
+        print(f"{DIM}GPU VMAF ffmpeg download failed ({e}){RESET}")
+        return None
+    finally:
+        try:
+            staged.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def find_vmaf_cuda_optional():
+    """An ffmpeg build that carries the libvmaf_cuda filter, for VMAF
+    scoring only: the first `ffmpeg-vmaf-cuda*` program under ./tools
+    (any depth), else the pinned build downloaded into
+    tools/ffmpeg-vmaf-cuda/ on a Windows machine with an NVIDIA card;
+    None when neither gives one.
+
+    It goes by its own name and never as `ffmpeg`: a folder under tools/
+    that holds ffmpeg and ffprobe is the build for everything
+    (_resolve_ff), and this one must never encode. As with FFVship, a
+    failed download is not remembered, so every launch without the
+    build tries again.
+    """
+    global _vmaf_cuda_exe
+    if _vmaf_cuda_exe is False:
+        _vmaf_cuda_exe = (
+            _find_in_tools("ffmpeg-vmaf-cuda*")
+            or _download_vmaf_cuda(_ROOT / "tools" / "ffmpeg-vmaf-cuda")
+        )
+    return _vmaf_cuda_exe
 
 
 def _download_encoder(dest):

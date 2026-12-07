@@ -56,8 +56,8 @@ from .sampling import (
 )
 from .sharpen import sharpen_token
 from .tools import (
-    find_ffvship_optional, have_ffmpeg, local_ffmpeg_dir,
-    missing_ffmpeg_components,
+    find_ffvship_optional, find_vmaf_cuda_optional, have_ffmpeg,
+    local_ffmpeg_dir, missing_ffmpeg_components,
 )
 from .ui import (
     BOLD, CHECK, CROSS, DIM, GREEN, LABEL_W, MIDDOT, ORANGE, PURPLE, RED,
@@ -148,6 +148,15 @@ def process_videos(cfg, engine):
     # side, so every file of a sharpened run goes without the column.
     if cfg.get("sharpen") and find_ffvship_optional():
         notes.append("ssimu2: off, FFVship cannot sharpen the source to match")
+    # A scoring build under tools/ is there on purpose, so the run says
+    # which way its scores are computed: nothing else on screen shows it,
+    # and a build the card cannot run would otherwise go unnoticed.
+    if force_q is None and find_vmaf_cuda_optional():
+        notes.append(
+            "vmaf: scored on the GPU" if core_vmaf.cuda_scorer()
+            else "vmaf: the GPU scoring build cannot run here,"
+                 " scored on the CPU"
+        )
     # More than one encoder at once is a choice of this machine's size
     # (or --workers), invisible otherwise.
     if cfg["resume_encodes"] and cfg["workers"] > 1:

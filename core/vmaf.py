@@ -1,5 +1,6 @@
-"""VMAF measurement via ffmpeg's libvmaf filter, plus the shared
-file-cached wrapper both pipelines build on."""
+"""VMAF measurement via ffmpeg's libvmaf filter, on the GPU through
+libvmaf_cuda when a scoring build and an NVIDIA card are there, plus the
+shared file-cached wrapper both pipelines build on."""
 
 import json
 import math
@@ -10,11 +11,56 @@ from .probe import (
     UNTAGGED, detect_hwaccel, get_fps, hw_decode_unsafe, res_tier,
 )
 from .sharpen import sharpen_filter
-from .tools import ffmpeg_exe, ffprobe_exe
-from .ui import RED, RESET
+from .tools import ffmpeg_exe, ffprobe_exe, find_vmaf_cuda_optional
+from .ui import DIM, RED, RESET
 from .util import (
     _temp_files, atomic_write_json, escape_filter_path, make_temp_log, run_cmd,
+    suppress_win_error_dialog,
 )
+
+_cuda_scorer = False  # False = not probed yet; None = probed, unusable
+
+# One named CUDA device for both uploads. libvmaf_cuda copies its two
+# inputs inside the CUDA context of the first and checks nothing about
+# the second. hwupload takes the device named here; hwupload_cuda opens
+# a context of its own per instance and would hand the filter frames
+# from two.
+_CUDA_DEVICE = ["-init_hw_device", "cuda=gpu", "-filter_hw_device", "gpu"]
+
+
+def cuda_scorer():
+    """The scoring build's command (find_vmaf_cuda_optional) when it can
+    score on this machine's card, else None. Cached after first call.
+
+    Asked of a real run, as detect_hwaccel asks its decoder: two
+    generated pictures uploaded and scored. The build's filter list
+    cannot answer, because it names libvmaf_cuda just the same on a
+    machine with no NVIDIA card or with a driver the build cannot use.
+    """
+    global _cuda_scorer
+    if _cuda_scorer is False:
+        _cuda_scorer = None
+        exe = find_vmaf_cuda_optional()
+        if exe:
+            picture = ["-f", "lavfi", "-i", "color=s=640x360:d=0.2"]
+            try:
+                with suppress_win_error_dialog():
+                    r = subprocess.run(
+                        [str(exe), *_CUDA_DEVICE, "-v", "error",
+                         "-hide_banner", *picture, *picture,
+                         "-filter_complex",
+                         "[0:v]format=yuv420p,hwupload[r];"
+                         "[1:v]format=yuv420p,hwupload[d];"
+                         "[d][r]libvmaf_cuda",
+                         "-f", "null", "-"],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=60,
+                    )
+                if r.returncode == 0:
+                    _cuda_scorer = str(exe)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+    return _cuda_scorer
 
 
 def _sw_decode_only(path):
@@ -49,6 +95,14 @@ def measure_vmaf(ref, dist, meta, subsample, threads, cache_dir):
     full path must keep timestamp pairing: there the encode-side CFR
     conversion changes the frame count, and mirroring that conversion
     on the reference is exactly what keeps full VMAF aligned.
+
+    With a scoring build (cuda_scorer) the score is computed on the
+    card: that build runs the whole command, both pictures are prepared
+    on the CPU exactly as below and then uploaded, and libvmaf_cuda
+    scores them. Only the arithmetic moves: on a real sample the mean
+    and P5 matched the CPU's to four decimals and no frame differed by
+    0.01. A failed GPU attempt is measured again by the main build on
+    the CPU, and a line says so.
     """
     index_pair = meta.get("vmaf_pair") == "index"
     fps = None if index_pair else get_fps(dist)
@@ -122,33 +176,60 @@ def measure_vmaf(ref, dist, meta, subsample, threads, cache_dir):
         # not the file meta describes.
         if hw and (_sw_decode_only(ref) or _sw_decode_only(dist)):
             hw = None
-        attempts = [hw, None] if hw else [None]
+        scorer = cuda_scorer()
+        # (scoring build or None, hardware decoder or None) in the order
+        # tried: GPU scoring first, each with the hardware decoder first.
+        attempts = [
+            (gpu, accel)
+            for gpu in ([scorer, None] if scorer else [None])
+            for accel in ([hw, None] if hw else [None])
+        ]
 
-        for accel in attempts:
-            cmd = [ffmpeg_exe(), "-v", "error", "-hide_banner"]
+        gpu_error = None
+        for gpu, accel in attempts:
+            cmd = [gpu, *_CUDA_DEVICE] if gpu else [ffmpeg_exe()]
+            cmd += ["-v", "error", "-hide_banner"]
             if accel:
                 cmd += ["-hwaccel", accel]
             cmd += ["-i", str(ref)]
             if accel:
                 cmd += ["-hwaccel", accel]
             cmd += ["-i", str(dist)]
+            # libvmaf_cuda takes libvmaf's options, n_threads excepted:
+            # with it the filter dies on an access violation.
+            upload, scoring = (
+                (",hwupload", "libvmaf_cuda=") if gpu else ("", "libvmaf=")
+            )
             cmd += [
                 "-filter_complex",
-                f"[0:v]{pf_ref}[r];[1:v]{pf_dist}[d];"
-                f"[d][r]libvmaf=model=version={model}:"
-                f"n_subsample={subsample}{th}:"
+                f"[0:v]{pf_ref}{upload}[r];[1:v]{pf_dist}{upload}[d];"
+                f"[d][r]{scoring}model=version={model}:"
+                f"n_subsample={subsample}{'' if gpu else th}:"
                 f"log_fmt=json:log_path={escape_filter_path(log)}",
-                "-f", "null", "-",
+                # The graph's unlabeled output stops only the automatic
+                # video pick: without -an ffmpeg also maps and decodes the
+                # best audio track, and one it cannot decode fails the run.
+                "-an", "-f", "null", "-",
             ]
-            r = subprocess.run(
-                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, encoding="utf-8", errors="replace",
-            )
+            # A GPU attempt that crashes must fall through to the next
+            # one, never stop the batch on a Windows crash box.
+            with suppress_win_error_dialog():
+                r = subprocess.run(
+                    cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True, encoding="utf-8", errors="replace",
+                )
             if r.returncode == 0:
                 break
+            if gpu:
+                gpu_error = (
+                    (r.stderr or "").strip().splitlines() or [""]
+                )[-1] or f"exit {r.returncode}"
         else:
             tail = "\n".join((r.stderr or "").splitlines()[-80:])
             raise RuntimeError(f"VMAF ffmpeg failed (exit {r.returncode})\n{tail}")
+        if gpu_error and not gpu:
+            print(f" {DIM}VMAF scored on the CPU, GPU scoring failed"
+                  f" ({gpu_error}){RESET}")
 
         with open(log, "r", encoding="utf-8") as fh:
             data = json.load(fh)
