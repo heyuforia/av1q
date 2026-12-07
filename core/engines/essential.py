@@ -194,6 +194,14 @@ def _rate(meta):
     return num, den
 
 
+def _frame_s(meta):
+    """One frame in seconds, for the progress reports: at ffmpeg's own
+    rate for the source, else at the rate the source states, and 0.0
+    with neither, which reports no seconds encoded."""
+    rate = _rate(meta) or _rate({"picture_rate": meta.get("fps")})
+    return rate[1] / rate[0] if rate else 0.0
+
+
 def _slot(meta, t_us):
     """The feed's first output frame of a piece whose source span starts
     at t_us (µs on read_packets' timeline), 0 for the first piece.
@@ -424,22 +432,25 @@ def _scratch(cfg, dest):
 
 
 def encode_essential(source, dest, meta, crf, cfg, show_progress=False,
-                     full=False):
+                     full=False, job=None):
     """Encode `source` to AV1 at `crf` via SVT-AV1-Essential.
 
     ffmpeg decodes (applying crop) and pipes 10-bit Y4M — Essential
     rejects 8-bit input by design — into the encoder, which writes a
     video-only IVF. A sample probe (full False) is that picture, renamed
-    to dest. A full-file output (full True) goes to core.chunks, which
-    encodes the picture in resumable pieces (encode_chunk_essential) and
-    muxes audio/subs/chapters back from the source.
+    to dest, its processes tracked on `job` and its progress reported
+    to it when one is given (Engine.encode). A full-file output (full
+    True) goes to core.chunks, which encodes the picture in resumable
+    pieces (encode_chunk_essential) and muxes audio/subs/chapters back
+    from the source.
     """
     if full:
         chunks.encode_full(EssentialEngine(), source, dest, meta, crf, cfg,
                            show_progress=show_progress)
         return
     enc_out = _scratch(cfg, dest)
-    _encode_y4m(_feed_cmd(source, meta, None, False), meta, crf, cfg, enc_out)
+    _encode_y4m(_feed_cmd(source, meta, None, False), meta, crf, cfg,
+                enc_out, job, _frame_s(meta))
     enc_out.replace(dest)
     _temp_files.discard(enc_out)
 
@@ -450,11 +461,9 @@ def encode_chunk_essential(source, out, meta, crf, cfg, piece, job):
     counts its frames from 0 whatever the piece, so chunk_start_us places
     it on the joined timeline, and the joined picture's start against the
     audio comes from the source (picture_start) at the mux."""
-    rate = _rate(meta) or _rate({"picture_rate": meta.get("fps")})
-    frame_s = rate[1] / rate[0] if rate else 0.0
     enc_out = _scratch(cfg, out)
     _encode_y4m(_feed_cmd(source, meta, piece, True), meta, crf, cfg,
-                enc_out, job, frame_s)
+                enc_out, job, _frame_s(meta))
     enc_out.replace(out)
     _temp_files.discard(enc_out)
 
@@ -589,9 +598,10 @@ class EssentialEngine(Engine):
         return clean_sample_source(concat, meta, cfg)
 
     def encode(self, source, dest, meta, q, cfg,
-               show_progress=False, resumable=False):
+               show_progress=False, resumable=False, job=None):
         encode_essential(source, dest, meta, q, cfg,
-                         show_progress=show_progress, full=resumable)
+                         show_progress=show_progress, full=resumable,
+                         job=job)
 
     def chunk_identity(self, meta, cfg):
         # The pieces are cut on the feed's own frame grid, which the rate

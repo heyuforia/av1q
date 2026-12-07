@@ -17,7 +17,7 @@ from ..probe import (
 )
 from ..sharpen import sharpen_filter, sharpen_token
 from ..tools import ffmpeg_exe, find_ffvship_optional
-from ..util import _temp_files, fmt_cmd, own_process_group, run_cmd
+from ..util import _temp_files, fmt_cmd, own_process_group
 from .base import Engine, Grid
 
 
@@ -141,11 +141,13 @@ def _video_args(meta, cq, cfg, trim=None):
 
 
 def encode_av1(source, dest, meta, cq, cfg, show_progress=False,
-               resumable=False):
+               resumable=False, job=None):
     """Encode `source` to AV1 at `cq` using SVT-AV1 via ffmpeg.
 
     A sample probe (resumable False) encodes the picture straight to
-    dest: its source carries nothing else. A full-file output encode
+    dest: its source carries nothing else. It runs as a piece does,
+    tracked on `job` and reporting to it (Engine.encode), or on a job of
+    its own that nothing reads. A full-file output encode
     (resumable True) goes to core.chunks, which encodes the picture in
     resumable pieces (encode_chunk_av1), then muxes the source's audio,
     subtitles, fonts and chapters beside it, the way av1q-essential
@@ -162,12 +164,14 @@ def encode_av1(source, dest, meta, cq, cfg, show_progress=False,
                            show_progress=show_progress)
         return
 
+    # -nostdin, as for a piece: a probe is trusted on exit 0 too.
     tmp = dest.with_suffix(".tmp.mkv")
     _temp_files.add(tmp)
-    run_cmd([
+    _run_ffmpeg_job([
         ffmpeg_exe(), "-y", "-hide_banner", "-v", "error", "-nostats",
-        "-i", str(source), *_video_args(meta, cq, cfg), str(tmp),
-    ])
+        "-nostdin", "-i", str(source), *_video_args(meta, cq, cfg),
+        "-progress", "pipe:1", str(tmp),
+    ], job or chunks.Job(0.0), 0.0)
     tmp.replace(dest)
     _temp_files.discard(tmp)
 
@@ -368,9 +372,9 @@ class SvtAv1FfmpegEngine(Engine):
         find_ffvship_optional()
 
     def encode(self, source, dest, meta, q, cfg,
-               show_progress=False, resumable=False):
+               show_progress=False, resumable=False, job=None):
         encode_av1(source, dest, meta, q, cfg, show_progress=show_progress,
-                   resumable=resumable)
+                   resumable=resumable, job=job)
 
     def chunk_identity(self, meta, cfg):
         # The pixel format, which enc_signature leaves out (--no-10bit):

@@ -213,14 +213,19 @@ class Engine:
         return concat
 
     def encode(self, source, dest, meta, q, cfg,
-               show_progress=False, resumable=False):
+               show_progress=False, resumable=False, job=None):
         """Encode source to dest at quantizer q.
 
         resumable=True marks a full-file output encode (sample probes
         never set it): the engine hands it to core.chunks.encode_full,
         which encodes the picture as resumable pieces through the chunk
         seams below, and dest gets the source's audio, subtitles, fonts
-        and chapters beside it."""
+        and chapters beside it.
+
+        job is a sample probe's core.chunks Job (core.chunks.encode_probe
+        supplies it; a full encode makes one per piece itself): every
+        process the probe starts goes to job.track and its progress to
+        job.report, as in encode_chunk."""
         raise NotImplementedError
 
     # The chunk seams core.chunks drives. A piece is a core.chunks.Piece,

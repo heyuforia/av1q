@@ -25,6 +25,7 @@ import os
 import sys
 import time
 
+from . import chunks as core_chunks
 from . import search as core_search
 from . import segments as core_segments
 from . import vmaf as core_vmaf
@@ -765,6 +766,9 @@ def process_videos(cfg, engine):
             sample_enc_dir = root_cache / "_sample_enc"
             sample_enc_dir.mkdir(parents=True, exist_ok=True)
             sample_enc_cache = {}
+            # What a probe encodes, in seconds, for its progress bar: the
+            # clips as planned, which a partial clip set runs short of.
+            sample_s = sum(stop - start for start, stop in sample_clips or ())
 
             def do_enc_sample(q):
                 nonlocal t_enc
@@ -789,7 +793,10 @@ def process_videos(cfg, engine):
                     sample_enc_cache[q] = d
                     return d
                 t0 = time.time()
-                engine.encode(sample_src, d, meta, q, cfg)
+                core_chunks.encode_probe(
+                    engine, sample_src, d, meta, q, cfg, sample_s,
+                    show_progress=True,
+                )
                 t_enc += time.time() - t0
                 if not d.exists():
                     raise RuntimeError("Encoding failed")

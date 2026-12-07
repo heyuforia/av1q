@@ -8,6 +8,8 @@ core.segments keeps, so a killed encode loses only the pieces in flight.
 The finished pieces are joined with their exact timestamps, and the
 source's audio, subtitles, fonts and chapters are muxed back. A source
 that is not split is encoded as a single piece through the same route.
+A sample probe has no work dir and no join; it borrows the bar and the
+stop handling alone (encode_probe).
 
 The seam rule. A piece is bounded by presentation time, never by a frame
 or packet count: one packet is not always one frame (field-coded
@@ -241,6 +243,52 @@ def encode_full(engine, source, dest, meta, q, cfg, show_progress=False):
     shutil.rmtree(sdir, ignore_errors=True)
 
 
+def encode_probe(engine, source, dest, meta, q, cfg, span_s,
+                 show_progress=False):
+    """Encode a sample probe of span_s seconds to dest at q, under the
+    bar a full encode draws.
+
+    The encode runs on a worker thread, as a piece does: the main thread
+    draws the bar from the job's reports, and stops the job's processes
+    on Ctrl-C, which a worker never sees. The bar opens like the search's
+    result line for this quantizer and leaves no line behind, so that
+    line takes its place.
+    """
+    job = Job(span_s)
+    errors = []
+
+    def work():
+        try:
+            engine.encode(source, dest, meta, q, cfg, job=job)
+        except BaseException as e:
+            errors.append(e)
+
+    worker = threading.Thread(target=work, daemon=True)
+    bar = None
+    if show_progress and sys.stdout.isatty():
+        bar = _Bar(
+            f"{label('search')}{engine.qname}"
+            f" {BOLD}{engine.grid.fmt(q)}{RESET}",
+            span_s, 0.0,
+        )
+    try:
+        worker.start()
+        while worker.is_alive():
+            if bar:
+                bar.draw(min(job.done_s, job.span_s), job.size, job.fps)
+            worker.join(0.2)
+    except BaseException:
+        job.stop()
+        if worker.is_alive():
+            worker.join(timeout=10)
+        raise
+    finally:
+        if bar:
+            bar.clear()
+    if errors:
+        raise errors[0]
+
+
 def _run_pool(engine, source, sdir, manifest, pieces, pending, split,
               meta, q, cfg, duration, prefix, show):
     """Encode the pending pieces, up to cfg["workers"] at once, longest
@@ -400,4 +448,11 @@ class _Bar:
             self._write(self.total_s, 0, 0.0, final=True)
         if self.drawn:
             sys.stdout.write("\n")
+            sys.stdout.flush()
+
+    def clear(self):
+        """Erase the bar and leave the cursor at the line's start, for a
+        caller that prints its own line where the bar was."""
+        if self.drawn:
+            sys.stdout.write("\r\033[K")
             sys.stdout.flush()
