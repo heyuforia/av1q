@@ -63,14 +63,18 @@ def crf_range(lo, hi):
 # A user --enc-args value repeating one of these would emit it twice on the
 # command line, so filter_enc_args drops them (with a warning) and av1q's own
 # value wins — users should reach for av1q's matching CLI option instead
-# (e.g. --tune, --film-grain). All of these take a following value.
+# (e.g. --tune, --film-grain). All of these take a following value,
+# except the three container flags. Each of those overrides the container
+# that the output's name selects (_scratch). A build that reads the
+# container off the name takes them bare, and an older build took --webm
+# with a value.
 MANAGED_ENC_FLAGS = {
     "-i", "-b", "--preset", "--crf", "--tune",
     "--film-grain", "--film-grain-denoise",
     "--color-primaries", "--transfer-characteristics",
     "--matrix-coefficients", "--color-range",
     "--mastering-display", "--content-light",
-    "--progress", "--hide-banner", "--webm",
+    "--progress", "--hide-banner", "--webm", "--ivf", "--obu",
 }
 
 
@@ -79,8 +83,9 @@ def filter_enc_args(tokens):
 
     Returns (kept, dropped) where dropped is the list of managed flag names
     that were removed, so the caller can warn once. Handles both the
-    '--flag value' and '--flag=value' spellings; managed flags all take a
-    value, so the space-separated form consumes the next token too.
+    '--flag value' and '--flag=value' spellings: the space-separated form
+    consumes the next token too when that is a value. After a bare
+    container flag a value belongs to no flag, and is dropped with it.
     """
     kept, dropped = [], []
     i, n = 0, len(tokens)
@@ -312,11 +317,9 @@ def _encode_y4m(ff_cmd, meta, crf, cfg, enc_out, job=None, frame_s=0.0):
     except OSError:
         pass
 
-    # --webm 0 pins IVF: release builds are compiled without WebM output,
-    # a build with it defaults to WebM, and the two must not differ.
+    # No container flag: enc_out's .ivf ending selects IVF (_scratch).
     enc_cmd = [
         str(cfg["encoder_exe"]), "-i", "stdin", "-b", str(enc_out),
-        "--webm", "0",
         "--preset", str(cfg["preset"]), "--crf", crf_str(crf),
         "--tune", str(cfg["tune"]), "--film-grain", str(cfg["film_grain"]),
         "--film-grain-denoise", "0",
@@ -402,9 +405,8 @@ def _encode_y4m(ff_cmd, meta, crf, cfg, enc_out, job=None, frame_s=0.0):
         pass
     _temp_files.discard(ff_log)
 
-    # The encoder treats pipe EOF as a normal end ("Failed to read y4m
-    # frame delimeter" on stderr is cosmetic) and can exit 0 on a feed
-    # that died early — so a decode failure is checked independently.
+    # The encoder treats pipe EOF as a normal end and can exit 0 on a
+    # feed that died early — so a decode failure is checked independently.
     if enc.returncode != 0:
         raise RuntimeError(
             f"SvtAv1EncApp exit {enc.returncode}\n"
@@ -424,7 +426,15 @@ def _scratch(cfg, dest):
     the source's (possibly non-Latin) stem, so every encode writes a
     hash-named scratch file in the ASCII spelling of the cache root
     (EssentialEngine.setup), renamed to dest by Python, which takes
-    Unicode paths."""
+    Unicode paths.
+
+    Its .ivf ending is what makes the picture IVF. The encoder reads the
+    container off its output's extension, and a build with WebM output
+    writes WebM when the ending names none. No flag can say it instead:
+    a build from before that rule takes only --webm 0 and refuses --ivf,
+    and a later build takes only --ivf and refuses --webm 0. The earlier
+    builds write IVF when compiled without WebM output, as their
+    releases were."""
     tag = hashlib.sha256(str(dest).encode("utf-8")).hexdigest()[:16]
     enc_out = cfg["e_scratch"] / f"_enc_{tag}.tmp.ivf"
     _temp_files.add(enc_out)
@@ -499,7 +509,7 @@ class EssentialEngine(Engine):
     banner_extra = f" {DIM}SVT-AV1-Essential {MIDDOT} VMAF{RESET}"
     grid = QuarterGrid()
     vmaf_key_base = "vmaf"
-    sample_ext = ".ivf"  # the encoder's own output, pinned by --webm 0
+    sample_ext = ".ivf"  # the encoder's own output (_scratch)
     # The clean-sample temp is written by prep_sample's lossless x264
     # pass beside the shared concats, hence its pattern here.
     tmp_patterns = (
@@ -518,7 +528,7 @@ class EssentialEngine(Engine):
     seed_key = "seed_crf"
     seed_prompt_hint = "(0.25 steps, Enter = auto)"
     cal_q_key = "at_crf"
-    chunk_ext = ".ivf"  # the encoder's own output, pinned by --webm 0
+    chunk_ext = ".ivf"  # the encoder's own output (_scratch)
     default_decay = ESSENTIAL_BITRATE_DECAY
 
     def cache_root(self, cfg):

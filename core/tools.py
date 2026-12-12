@@ -47,29 +47,33 @@ _VMAF_CUDA_URL = ("https://github.com/heyuforia/av1q-gpu-vmaf/releases/"
                   "download/{version}/ffmpeg-vmaf-cuda-{version}-win64.zip")
 _VMAF_CUDA_SHA256 = (
     "691e768ea3e271b4746d9318244a7f3099750b35ee0577e6b3eec8b477d6ffc0")
-_ENCODER_VERSION = "4.0.1"
+_ENCODER_VERSION = "4.3.1-fgs_hotfix"
 _ENCODER_RELEASE = ("https://github.com/nekotrix/SVT-AV1-Essential/"
                     f"releases/tag/v{_ENCODER_VERSION}-Essential")
 _ENCODER_URL = ("https://github.com/nekotrix/SVT-AV1-Essential/releases/"
-                "download/v{version}-Essential/{name}")
-# Per platform, in the order tried. The Optimized builds use newer CPU
-# instructions and die on older chips, so the Generic build follows.
+                "download/v{version}-Essential/"
+                "SVT-AV1-{version}-Essential-{build}.zip")
+# Per platform, in the order tried, each release zip with its hash. The
+# Optimized builds use newer CPU instructions and die on older chips, so
+# the Generic build follows.
 _ENCODER_BUILDS = {
     "win32": (
-        ("Windows_Optimized.exe",
-         "7ab3a726b5644562ca944f8dcb5df4c3b68f7ac20d308fa8269932ce24cfa16a"),
-        ("Windows_Generic.exe",
-         "ae27af4a7aaaf4e97183c0be0336da1b9742ed18d9ba02c1b90094a159f1935c"),
+        ("Windows_Optimized",
+         "cf0280116811b876ca644a1a722a1a991d7d09fad64b2c68b85e9d349ec600bb"),
+        ("Windows_Generic",
+         "f4f381e0919ad2254881fb0f0536d2d579c753334baa761024919ceaf1609e40"),
     ),
     "linux": (
         ("Linux_Optimized",
-         "b4c26f03e37981324b681c4bf87ee89575fb490f60b13c54219dccf0c357818e"),
+         "df6c7984439b4efab9f147669abb5988f7ec14dad4e4b187f717072ed5d0b34f"),
         ("Linux_Generic",
-         "57dc7352148effeaa7bc45d20f55b50ea09215f49ddde29e7301a7e35944405b"),
+         "56f4ec6683946da76a0bbd6106c7e7fb28ebd576fb2eacf1c38b7ba882851852"),
     ),
     "darwin": (
-        ("MacOS_Arm",
-         "ea56e7314dcce6c25372c24f8a5d4b9a2521cc1af7c91d2598fbd71283654ffb"),
+        ("MacOS_Arm_Optimized",
+         "75be3fcbd4ebf28099048fdc59d9ac18bcf24c1510d13176b364636376faed5a"),
+        ("MacOS_Arm_Generic",
+         "947cf9c255dc9ecb99c3cf452ef77c747b95847882772cfa539e1a7f693c920d"),
     ),
 }
 
@@ -359,6 +363,22 @@ def _fetch_pinned(url, label, sha256):
     return data
 
 
+def _zip_member(data, name):
+    """The content of the one file named `name`, at any depth, in the
+    zip archive `data`; raises ValueError unless there is exactly one."""
+    import io
+    import zipfile
+
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        members = [
+            m for m in z.infolist()
+            if not m.is_dir() and Path(m.filename).name == name
+        ]
+        if len(members) != 1:
+            raise ValueError(f"no single {name} in the archive")
+        return z.read(members[0])
+
+
 def _download_ffvship(dest):
     """First-run fetch of the pinned FFVship build for this machine's GPU
     into dest/ (FFVship.exe plus its DLLs, flat).
@@ -447,9 +467,6 @@ def _download_vmaf_cuda(dest):
     printed: scoring falls back to the CPU, so a dead network or a
     deleted release must never break the pipeline.
     """
-    import io
-    import zipfile
-
     if sys.platform != "win32" or _gpu_vendor() != "nvidia":
         return None
     name = f"ffmpeg-vmaf-cuda-{_VMAF_CUDA_VERSION}.exe"
@@ -460,15 +477,9 @@ def _download_vmaf_cuda(dest):
             _VMAF_CUDA_URL.format(version=_VMAF_CUDA_VERSION),
             "GPU VMAF ffmpeg", _VMAF_CUDA_SHA256,
         )
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
-            members = [
-                m for m in z.infolist()
-                if not m.is_dir() and Path(m.filename).name == "ffmpeg.exe"
-            ]
-            if len(members) != 1:
-                raise ValueError("no single ffmpeg.exe in the archive")
-            dest.mkdir(parents=True, exist_ok=True)
-            staged.write_bytes(z.read(members[0]))
+        program = _zip_member(data, "ffmpeg.exe")
+        dest.mkdir(parents=True, exist_ok=True)
+        staged.write_bytes(program)
         staged.replace(exe)
         return exe
     except Exception as e:
@@ -511,23 +522,26 @@ def _download_encoder(dest):
     """First-run fetch of the pinned SVT-AV1-Essential build into dest/,
     trying this platform's builds in order.
 
-    Each build is written under a name the lookup never matches and
-    smoke-tested there, then renamed to its release name (version
-    visible, matched by the lookup's glob). So neither a download cut
-    short nor a build this CPU cannot run is ever found by a later run.
-    Returns the exe path, or None with each reason printed.
+    A release zip holds the encoder beside two companion tools, and
+    only the encoder is kept. It is written under a name the lookup
+    never matches and smoke-tested there, then renamed to carry its
+    release's name (version visible, matched by the lookup's glob). So
+    neither a download cut short nor a build this CPU cannot run is ever
+    found by a later run. Returns the exe path, or None with each reason
+    printed.
     """
     for build, sha256 in _ENCODER_BUILDS.get(sys.platform, ()):
-        name = f"SvtAv1EncApp-{_ENCODER_VERSION}-Essential-{build}"
+        name = _exe_name(f"SvtAv1EncApp-{_ENCODER_VERSION}-Essential-{build}")
         exe = dest / name
         staged = _staging_path(dest, name)
         try:
             data = _fetch_pinned(
-                _ENCODER_URL.format(version=_ENCODER_VERSION, name=name),
+                _ENCODER_URL.format(version=_ENCODER_VERSION, build=build),
                 f"SvtAv1EncApp v{_ENCODER_VERSION}", sha256,
             )
+            program = _zip_member(data, _exe_name("SvtAv1EncApp"))
             dest.mkdir(parents=True, exist_ok=True)
-            staged.write_bytes(data)
+            staged.write_bytes(program)
             if sys.platform != "win32":
                 os.chmod(staged, 0o755)
             # A build this CPU cannot run dies on an illegal instruction,
