@@ -21,21 +21,8 @@ from .constants import (
     MIN_BITRATE_KBPS, VMAF_OVERSHOOT, VMAF_SLOPE_MAX, VMAF_SLOPE_MIN,
 )
 from .probe import res_tier
-from .ui import BOLD, DIM, RESET, fmt_s2, fmt_size, label
-from .util import clamp, partial_hash
-
-
-def search_ref_index(engine, cfg, source, tag):
-    """The search source's FFMS2 index for the SSIMU2 column, named as the
-    pipeline names it: the sample's own index when tagged, the source's
-    persistent one otherwise. For callers without the file hash at hand
-    (the launchers' search wrappers); None when the file can't be read."""
-    if tag:
-        return engine.sample_ref_index(cfg, source)
-    try:
-        return engine.full_ref_index(cfg, partial_hash(source))
-    except OSError:
-        return None
+from .ui import BOLD, DIM, RESET, fmt_size, label
+from .util import clamp
 
 
 def initial_cq_seed(source_kbps, floor_kbps, min_cq, max_cq, default_cq=30):
@@ -87,9 +74,8 @@ def _hyperbolic_crossing(pts, lf):
 
 
 def search(source, meta, target, enc_func, cfg, engine,
-           *, tag=None, measure_fn=None, probe_fn=None, s2_fn=None,
-           s2_ref_index=None, decay_prior=None, ratio_prior=None,
-           center_floor=False):
+           *, tag=None, measure_fn=None, probe_fn=None,
+           decay_prior=None, ratio_prior=None, center_floor=False):
     """Find the optimal quantizer that hits the target VMAF.
 
     Adaptive Newton-style search: encode at successive grid points,
@@ -103,7 +89,6 @@ def search(source, meta, target, enc_func, cfg, engine,
     module globals stay monkeypatchable):
       measure_fn(ref, dist, q) -> {'mean','p5'}        cached VMAF
       probe_fn(path)           -> probe_video() dict   (duration lookup)
-      s2_fn(ref, dist, meta, ref_index) -> dict|None   SSIMU2 info column
 
     center_floor aims the sample path's floor model at the bitrate
     band's center, as the full path always does. The caller sets it when
@@ -113,8 +98,8 @@ def search(source, meta, target, enc_func, cfg, engine,
     Returns (best, vmaf_result, enc_time, vmaf_time, state). state
     carries the fitted models for the caller's refine loop (the VMAF
     slope and the measured decay are None unless probes measured them)
-    and each probe's bitrate and SSIMU2 result, keyed by quantizer. On
-    the full path those probes are the full encodes themselves.
+    and each probe's bitrate, keyed by quantizer. On the full path
+    those probes are the full encodes themselves.
     """
     grid = engine.grid
     min_q, max_q = engine.q_bounds(cfg)
@@ -135,8 +120,6 @@ def search(source, meta, target, enc_func, cfg, engine,
     # passing by monotonicity; a failed one proves nothing, so selection
     # never picks it over a probe that measured.
     failed = set()
-    # SSIMU2 result per probe that ran it (None: a skip already announced).
-    s2_seen = {}
 
     min_kbps = MIN_BITRATE_KBPS.get(res_tier(meta["w"], meta["h"]), 0)
     # Duration turns each probe's size into its bitrate: the readout on
@@ -350,12 +333,6 @@ def search(source, meta, target, enc_func, cfg, engine,
 
         tested[q] = vm
         tested_paths[q] = dst
-        # SSIMU2 info column (display only, present when FFVship is).
-        s2 = None
-        if measure and math.isfinite(vm["mean"]):
-            t0 = time.time()
-            s2 = s2_seen[q] = s2_fn(source, dst, meta, s2_ref_index)
-            vmaf_time += time.time() - t0
         size = dst.stat().st_size if dst.exists() else 0
         kbps = None
         if src_duration > 1:
@@ -368,8 +345,7 @@ def search(source, meta, target, enc_func, cfg, engine,
         )
         print(
             f"{label('search')}{engine.qname} {BOLD}{grid.fmt(q)}{RESET}"
-            f"{vmaf_field}{fmt_s2(s2)}"
-            f"  {DIM}{fmt_size(size)}{kbps_str}{RESET}"
+            f"{vmaf_field}  {DIM}{fmt_size(size)}{kbps_str}{RESET}"
         )
 
         if kbps:
@@ -686,7 +662,6 @@ def search(source, meta, target, enc_func, cfg, engine,
         "bitrate_decay": bitrate_decay,
         "measured_decay": measured_decay,
         "kbps": dict(bitrate_points),
-        "ssimu2": s2_seen,
     }
 
     return best, tested.get(best), enc_time, vmaf_time, state

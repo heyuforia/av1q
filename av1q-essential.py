@@ -8,10 +8,6 @@ bitrate floors, sample↔full calibration — with only the encoder swapped.
 Encoding runs through the standalone SVT-AV1-Essential binary (ffmpeg
 pipes 10-bit Y4M into it) on its quarter-step CRF grid.
 
-SSIMULACRA2 (FFVship, GPU) is measured and shown next to every VMAF
-score as information only — it never drives a decision. Without an
-FFVship binary the info column simply disappears.
-
 The shared brain lives in the core/ package (core.search, core.pipeline)
 and is driven here through the Essential engine (core/engines/essential.py);
 av1q.py is imported for the shared helper names, exactly the pattern
@@ -21,7 +17,6 @@ extracted-sample cache is shared.
 
 Tools expected under ./tools (any subfolder):
   SvtAv1EncApp*  — SVT-AV1-Essential encoder binary (required)
-  FFVship*       — Vship standalone CLI (optional — GPU SSIMULACRA2 info)
 """
 
 import argparse
@@ -34,7 +29,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # don't litter the script dir with __pycache__
-import av1q
 
 from av1q import (
     VIDEO_EXTENSIONS, INTRA_ONLY_CODECS, MIN_BITRATE_KBPS,
@@ -45,7 +39,7 @@ from av1q import (
     run_cmd, cleanup_temp, atomic_write_json, make_temp_log, run_launcher,
     partial_hash, res_tier, calc_kbps, video_kbps, measured_kbps,
     effective_sample_floor, crop_token, initial_cq_seed, clamp,
-    fmt_time, fmt_size, vmaf_pass_color, fmt_s2,
+    fmt_time, fmt_size, vmaf_pass_color,
     probe_video, get_fps, detect_scenes, analyze_complexity, get_keyframes,
     select_samples, extract_samples, measure_vmaf,
     load_cache, load_global_calibration,
@@ -65,7 +59,6 @@ from core.engines.essential import (
 from core.probe import _ratval, is_vfr, probe_hdr_metadata
 from core.sampling import clean_sample_source
 from core.sharpen import parse_strength
-from core.ssimu2 import ffvship_crop_args, parse_ssimu2_json, ssimu2_info
 from core.tools import find_encoder
 
 _ENGINE = EssentialEngine()
@@ -77,17 +70,6 @@ SIG = _ENGINE.sig
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-
-
-# ── Tool discovery ───────────────────────────────────────────
-
-
-def find_ffvship():
-    """FFVship is optional — it only powers the SSIMULACRA2 info column,
-    so a missing binary returns None instead of raising. Delegates to
-    av1q's helper, which auto-downloads the GPU-matched build into
-    tools/FFVship/ on first run."""
-    return av1q.find_ffvship_optional()
 
 
 # ── VMAF caching (quarter-step grid) ─────────────────────────
@@ -125,7 +107,7 @@ def search_crf(source, meta, target, cache, cache_path, enc_func, cfg, tag=None)
     Compat wrapper over the shared brain (core.search.search) with the
     Essential engine. The measurement closures resolve this module's
     globals at call time, so monkeypatching this module's vmaf_cached_e /
-    probe_video / ssimu2_info keeps working.
+    probe_video keeps working.
     """
     return core_search.search(
         source, meta, target, enc_func, cfg, _ENGINE,
@@ -133,9 +115,6 @@ def search_crf(source, meta, target, cache, cache_path, enc_func, cfg, tag=None)
         measure_fn=lambda ref, dist, q: vmaf_cached_e(
             ref, dist, meta, q, cache, cache_path, cfg, tag=tag),
         probe_fn=lambda f: probe_video(f),
-        s2_fn=lambda ref, dist, m, ri: ssimu2_info(
-            ref, dist, m, cfg, ref_index=ri),
-        s2_ref_index=core_search.search_ref_index(_ENGINE, cfg, source, tag),
     )
 
 
@@ -204,11 +183,6 @@ def main():
              "off). VMAF is measured against the source sharpened the "
              "same way, so the target still holds. Not the encoder's own "
              "--sharpness",
-    )
-    parser.add_argument(
-        "--metric-every", type=int, default=1,
-        help="Measure every Nth frame in the FFVship SSIMU2 info column "
-             "(default: 1 = all frames)",
     )
     parser.add_argument(
         "--no-recurse", action="store_true",
@@ -300,8 +274,6 @@ def main():
         parser.error("--tune must be 0-4")
     if not 0 <= args.film_grain <= 50:
         parser.error("--film-grain must be 0-50")
-    if args.metric_every < 1:
-        parser.error("--metric-every must be >= 1")
     try:
         sharpen = parse_strength(args.sharpen)
     except ValueError:
@@ -372,7 +344,6 @@ def main():
         "target_vmaf": args.vmaf,
         "vmaf_tolerance": VMAF_TOLERANCE,
         "bitrate_margin": BITRATE_MARGIN,
-        "metric_every": args.metric_every,
         "dry_run": args.dry_run,
         "use_crops": not args.no_crops,
         "auto_crop": args.auto_crop,

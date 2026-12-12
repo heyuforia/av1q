@@ -1,8 +1,8 @@
 """Where the external binaries come from: ffmpeg and ffprobe, where a
 build dropped into the av1q folder outranks PATH, and the tool binaries
-under <repo>/tools (FFVship, SvtAv1EncApp, and an ffmpeg that scores
-VMAF on an NVIDIA card), each downloaded at a pinned version on the
-first run that finds none."""
+under <repo>/tools (SvtAv1EncApp, and an ffmpeg that scores VMAF on an
+NVIDIA card), each downloaded at a pinned version on the first run that
+finds none."""
 
 import hashlib
 import os
@@ -18,7 +18,6 @@ from .util import run_cmd, suppress_win_error_dialog
 # tools/ directory live.
 _ROOT = Path(__file__).resolve().parent.parent
 
-_ffvship_exe = False  # False = not probed yet; None = probed, absent
 _vmaf_cuda_exe = False  # False = not looked for yet; None = absent
 _ff_pair = None  # memo: (ffmpeg, ffprobe) commands, resolved once
 _ff_options = None  # memo: option names the resolved ffmpeg takes
@@ -28,17 +27,6 @@ _ff_options = None  # memo: option names the resolved ffmpeg takes
 # will run here must be byte for byte the tested one. Every lookup takes
 # a copy already under tools/ or on PATH first, so raising a pin changes
 # fresh installs only; delete the old copy to fetch the new one.
-_FFVSHIP_VERSION = "v5.1.1"
-_FFVSHIP_URL = ("https://codeberg.org/Line-fr/Vship/releases/download/"
-                "{version}/FFVship_{vendor}.zip")
-_FFVSHIP_SHA256 = {  # per GPU build, keyed the way _gpu_vendor names it
-    "nvidia":
-        "19bee2924482b4ae7a1939008b5b7fc71c0d827d437522b3a5d982d13e11bc85",
-    "amd":
-        "cd49e059f428d156ed8a61b213941644dab905edb37ade125a6fbfcb377f4b05",
-    "Vulkan":
-        "412ebf2be21ad3a3afec191d4156f9d45d00845e01044506703c26d10da3a659",
-}
 # No official ffmpeg build carries the libvmaf_cuda filter. This one is
 # built for av1q from the official sources, Windows only: one static
 # program that needs nothing beyond the NVIDIA driver.
@@ -219,10 +207,7 @@ def _find_in_tools(stem):
     return None
 
 
-# PCI-SIG vendor IDs of the GPU makers FFVship ships a native build for,
-# in the order they win when a machine holds both (an AMD iGPU beside an
-# NVIDIA card runs CUDA on the card).
-_GPU_VENDOR_IDS = (("10DE", "nvidia"), ("1002", "amd"))
+_NVIDIA_VENDOR_ID = "10DE"  # PCI-SIG
 _DISPLAY_CLASS_GUID = "{4d36e968-e325-11ce-bfc1-08002be10318}"
 
 
@@ -233,8 +218,9 @@ def _present_display_adapters():
 
     The display class key in the registry cannot answer this: it keeps
     the driver entries of an adapter taken out of the machine but never
-    uninstalled, so a swapped-out NVIDIA card would pick the CUDA build
-    on an AMD machine and the SSIMULACRA2 column would fail every file.
+    uninstalled, so a swapped-out NVIDIA card would read as present and
+    its scoring build would be downloaded for a machine that cannot run
+    it.
     """
     import ctypes
     from ctypes import wintypes
@@ -265,23 +251,18 @@ def _present_display_adapters():
     raise OSError(f"CM_Get_Device_ID_List failed (CONFIGRET {cr:#x})")
 
 
-def _gpu_vendor():
-    """Pick the FFVship build for this machine's GPU: 'nvidia', 'amd', or
-    'Vulkan' (the universal build), matching the Vship release asset
-    names FFVship_<vendor>.zip.
+def _nvidia_card_present():
+    """True when one of the display adapters present is an NVIDIA card.
 
-    Decided on the PCI vendor ID of each present display adapter, never
-    on its name. Every other adapter, and a failed query, takes Vulkan,
-    which runs on any Vulkan-capable GPU.
+    Decided on the PCI vendor ID of each adapter, never on its name, so
+    a card beside another maker's integrated GPU still counts. A failed
+    query reads as no card.
     """
     try:
         ids = [i.upper() for i in _present_display_adapters()]
     except (AttributeError, OSError):  # no cfgmgr32, or the query failed
-        return "Vulkan"
-    for vid, vendor in _GPU_VENDOR_IDS:
-        if any(i.startswith(f"PCI\\VEN_{vid}&") for i in ids):
-            return vendor
-    return "Vulkan"
+        return False
+    return any(i.startswith(f"PCI\\VEN_{_NVIDIA_VENDOR_ID}&") for i in ids)
 
 
 def _http_download(url, label, total=0):
@@ -379,82 +360,6 @@ def _zip_member(data, name):
         return z.read(members[0])
 
 
-def _download_ffvship(dest):
-    """First-run fetch of the pinned FFVship build for this machine's GPU
-    into dest/ (FFVship.exe plus its DLLs, flat).
-
-    Returns the exe path, or None on any failure with its reason printed:
-    FFVship stays strictly optional, so a dead network or an odd GPU must
-    never break the pipeline.
-    """
-    import io
-    import zipfile
-
-    if sys.platform != "win32":
-        return None  # published zips are Windows binaries
-    vendor = _gpu_vendor()
-    name = f"FFVship {_FFVSHIP_VERSION} {vendor}"
-    exe = dest / "FFVship.exe"
-    staged = _staging_path(dest, exe.name)
-    try:
-        data = _fetch_pinned(
-            _FFVSHIP_URL.format(version=_FFVSHIP_VERSION, vendor=vendor),
-            name, _FFVSHIP_SHA256[vendor],
-        )
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
-            # Flattened to base names: the release nests its files in one
-            # folder, and a base name joined to dest cannot leave it.
-            files = {
-                Path(m.filename).name: m
-                for m in z.infolist() if not m.is_dir()
-            }
-            if exe.name not in files:
-                raise ValueError(f"no {exe.name} in the archive")
-            dest.mkdir(parents=True, exist_ok=True)
-            for n, m in files.items():
-                if n != exe.name:
-                    (dest / n).write_bytes(z.read(m))
-            # The exe lands last and whole: an install cut short leaves
-            # no FFVship.exe, so the next run downloads again instead of
-            # finding a copy with DLLs missing.
-            staged.write_bytes(z.read(files[exe.name]))
-        staged.replace(exe)
-        return exe
-    except Exception as e:
-        # The lookup found no exe and an install lands it last, so one
-        # here now is the same pinned install finished by a run launched
-        # beside this one. Windows refuses to overwrite a file that run
-        # has open, which is the likely failure here; its copy serves.
-        if exe.is_file():
-            return exe
-        print(f"{DIM}{name} download failed ({e}){RESET}")
-        return None
-    finally:
-        try:
-            staged.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-
-def find_ffvship_optional():
-    """Locate FFVship under ./tools (any depth) or PATH; None if absent.
-
-    On Windows, a miss triggers a one-time auto-download of the pinned
-    build matching the detected GPU into tools/FFVship/. A failed
-    download is not remembered, by choice, so every launch that finds no
-    FFVship tries again and can wait out the download's 120 s timeout.
-    """
-    global _ffvship_exe
-    if _ffvship_exe is False:
-        on_path = shutil.which("FFVship")
-        _ffvship_exe = (
-            _find_in_tools("FFVship")
-            or (Path(on_path) if on_path else None)
-            or _download_ffvship(_ROOT / "tools" / "FFVship")
-        )
-    return _ffvship_exe
-
-
 def _download_vmaf_cuda(dest):
     """First-run fetch of the pinned GPU scoring build into dest/, on a
     Windows machine with an NVIDIA card: libvmaf_cuda is CUDA only, and
@@ -467,7 +372,7 @@ def _download_vmaf_cuda(dest):
     printed: scoring falls back to the CPU, so a dead network or a
     deleted release must never break the pipeline.
     """
-    if sys.platform != "win32" or _gpu_vendor() != "nvidia":
+    if sys.platform != "win32" or not _nvidia_card_present():
         return None
     name = f"ffmpeg-vmaf-cuda-{_VMAF_CUDA_VERSION}.exe"
     exe = dest / name
@@ -483,8 +388,11 @@ def _download_vmaf_cuda(dest):
         staged.replace(exe)
         return exe
     except Exception as e:
-        # As in _download_ffvship: a run launched beside this one
-        # installed the same build first and may be running it.
+        # The lookup found no exe and an install lands it whole, by one
+        # rename, so one here now is the same pinned install, finished
+        # by a run launched beside this one. Windows refuses to replace
+        # a file that run has open, which is the likely failure here;
+        # its copy serves.
         if exe.is_file():
             return exe
         print(f"{DIM}GPU VMAF ffmpeg download failed ({e}){RESET}")
@@ -505,9 +413,9 @@ def find_vmaf_cuda_optional():
 
     It goes by its own name and never as `ffmpeg`: a folder under tools/
     that holds ffmpeg and ffprobe is the build for everything
-    (_resolve_ff), and this one must never encode. As with FFVship, a
-    failed download is not remembered, so every launch without the
-    build tries again.
+    (_resolve_ff), and this one must never encode. A failed download is
+    not remembered, by choice, so every launch without the build tries
+    again and can wait out the download's 120 s timeout.
     """
     global _vmaf_cuda_exe
     if _vmaf_cuda_exe is False:
@@ -554,7 +462,7 @@ def _download_encoder(dest):
                 return exe
             print(f"{DIM}{name} can't run on this CPU{RESET}")
         except Exception as e:
-            # As in _download_ffvship: a run launched beside this one
+            # As in _download_vmaf_cuda: a run launched beside this one
             # installed the same build first and may be running it.
             if exe.is_file():
                 return exe

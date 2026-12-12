@@ -11,14 +11,14 @@ import os
 import re
 import subprocess
 
-from .. import chunks, segments, ssimu2
+from .. import chunks, segments
 from ..crop import crop_token
 from ..probe import (
     content_light_str, is_vfr, picture_timing, svt_mastering_display,
 )
 from ..sampling import clean_sample_source
 from ..sharpen import sharpen_filter, sharpen_token
-from ..tools import ffmpeg_exe, find_encoder, find_ffvship_optional
+from ..tools import ffmpeg_exe, find_encoder
 from ..ui import DIM, MIDDOT, RESET
 from ..util import _temp_files, ascii_dir, make_temp_log, own_process_group
 from .base import Engine, Grid
@@ -566,10 +566,6 @@ class EssentialEngine(Engine):
                 f" folder has no short ASCII name. Move the av1q folder to"
                 f" a path with only ASCII characters."
             )
-        # Optional, powers the SSIMULACRA2 info column only. Probed (and
-        # on first run downloaded) here so that happens before the seed
-        # prompt, not mid-search; the result is memoized.
-        find_ffvship_optional()
 
     def launch_notes(self, cfg):
         # The file name carries the build's version. Without this line
@@ -581,9 +577,9 @@ class EssentialEngine(Engine):
         cfg["e_cache_dir"].mkdir(parents=True, exist_ok=True)
 
     def gate(self, source, meta):
-        # Y4M is CFR-only and FFVship pairs frames by index, so a
-        # genuinely VFR source can't go through this pipeline without
-        # silent desync. av1q's ffmpeg path handles VFR fine.
+        # Y4M is CFR-only, so a genuinely VFR source can't go through
+        # this pipeline without silent desync. av1q's ffmpeg path
+        # handles VFR fine.
         if is_vfr(source, meta):
             return "VFR source — not pipeable as Y4M, use av1q.py for this file"
         return None
@@ -649,9 +645,6 @@ class EssentialEngine(Engine):
         # The encoder writes its picture from 0, so its start on the
         # source's timeline comes from the source itself.
         return round(meta["picture_start"] * 1000)
-
-    def ssimu2_info(self, ref, dist, meta, cfg, ref_index=None):
-        return ssimu2.ssimu2_info(ref, dist, meta, cfg, ref_index=ref_index)
 
     def dst_name(self, stem, q, token, ext):
         return f"{stem}_CRF{crf_str(q)}{token}{ext}"

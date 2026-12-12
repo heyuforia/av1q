@@ -85,16 +85,16 @@ def measure_vmaf(ref, dist, meta, subsample, threads, cache_dir):
 
     meta["vmaf_pair"] == "index" pairs frames by INDEX instead of by
     timestamp: both chains get identical synthetic timestamps so
-    framesync matches frame n with frame n — the same pairing FFVship
-    uses. vmaf_cached sets this for every sample measurement: the pair
-    is frame-aligned by construction (the search source feeds the
-    encoder 1:1), while its container timestamps inherit quirks from
-    stream-copied cuts of irregular sources — which the timestamp/fps
-    chain turned into one-sided dup/drops, collapsing sample VMAF (flat
-    ~76 / P5 ~2 against a sane SSIMU2, even in software decode). The
-    full path must keep timestamp pairing: there the encode-side CFR
-    conversion changes the frame count, and mirroring that conversion
-    on the reference is exactly what keeps full VMAF aligned.
+    framesync matches frame n with frame n. vmaf_cached sets this for
+    every sample measurement: the pair is frame-aligned by construction
+    (the search source feeds the encoder 1:1), while its container
+    timestamps inherit quirks from stream-copied cuts of irregular
+    sources — which the timestamp/fps chain turned into one-sided
+    dup/drops, collapsing sample VMAF (flat ~76 / P5 ~2 on a sound
+    encode, even in software decode). The full path must keep timestamp
+    pairing: there the encode-side CFR conversion changes the frame
+    count, and mirroring that conversion on the reference is exactly
+    what keeps full VMAF aligned.
 
     With a scoring build (cuda_scorer) the score is computed on the
     card: that build runs the whole command, both pictures are prepared

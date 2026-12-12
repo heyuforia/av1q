@@ -13,8 +13,8 @@ Two cache scopes, deliberately distinct, and the calibration beside them:
                           logs (source facts; the formats are
                           identical).
   engine.cache_root(cfg)  per-pipeline — result caches, per-file
-                          calibration, sample encodes, FFMS2 indexes.
-                          Different encoders must never share these.
+                          calibration, sample encodes. Different
+                          encoders must never share these.
   engine.calibration_root(cfg)
                           per-pipeline cross-file cohort, outside the
                           cache so deleting the cache keeps it.
@@ -56,12 +56,12 @@ from .sampling import (
 )
 from .sharpen import sharpen_token
 from .tools import (
-    find_ffvship_optional, find_vmaf_cuda_optional, have_ffmpeg,
-    local_ffmpeg_dir, missing_ffmpeg_components,
+    find_vmaf_cuda_optional, have_ffmpeg, local_ffmpeg_dir,
+    missing_ffmpeg_components,
 )
 from .ui import (
     BOLD, CHECK, CROSS, DIM, GREEN, LABEL_W, MIDDOT, ORANGE, PURPLE, RED,
-    RESET, SEP, fmt_s2, fmt_size, fmt_time, fmt_vmaf, label,
+    RESET, SEP, fmt_size, fmt_time, fmt_vmaf, label,
 )
 from .util import atomic_write_json, clamp, cleanup_temp, partial_hash
 
@@ -144,10 +144,6 @@ def process_videos(cfg, engine):
     local_ff = local_ffmpeg_dir()
     notes = [f"ffmpeg: {local_ff}"] if local_ff else []
     notes += engine.launch_notes(cfg)
-    # Said once here, never per file: FFVship cannot sharpen the source
-    # side, so every file of a sharpened run goes without the column.
-    if cfg.get("sharpen") and find_ffvship_optional():
-        notes.append("ssimu2: off, FFVship cannot sharpen the source to match")
     # A scoring build under tools/ is there on purpose, so the run says
     # which way its scores are computed: nothing else on screen shows it,
     # and a build the card cannot run would otherwise go unnoticed.
@@ -294,7 +290,7 @@ def process_videos(cfg, engine):
     all_qs = grid.span(min_q, max_q)
 
     for idx, filepath in enumerate(files, 1):
-        sample_src = sample_concat = sample_idx = None
+        sample_src = sample_concat = None
         _file_error = False
         search_state = None
         try:
@@ -590,7 +586,7 @@ def process_videos(cfg, engine):
             # Forced mode: one full encode at the user's quantizer and
             # done. Probe/crop/gate/meta prep above still apply (they are
             # source facts, not search machinery); pieces still resume;
-            # nothing downstream runs — no sampling, search, VMAF, SSIMU2,
+            # nothing downstream runs — no sampling, search, VMAF,
             # calibration, or refine. Deliberate differences from the
             # searched path: `recommended` is neither read nor written
             # (it means "a search finished", which never happened),
@@ -666,10 +662,6 @@ def process_videos(cfg, engine):
             target = cfg.get("target_vmaf") or TARGET_VMAF_BY_RES[
                 max(k for k in TARGET_VMAF_BY_RES if k <= tier)
             ]
-
-            # Persistent FFMS2 reference index for this source (SSIMU2
-            # info column only — display, never gating).
-            full_idx = engine.full_ref_index(cfg, file_hash)
 
             # Resume only from the cache's `recommended` block, written
             # when a search completes. A bare output file at some
@@ -765,9 +757,6 @@ def process_videos(cfg, engine):
                     if not sample_src:
                         print(f"{label('fallback')}Extraction failed, using full encode")
                     else:
-                        # Named while the file exists (the name carries
-                        # its size); deleted with it below.
-                        sample_idx = engine.sample_ref_index(cfg, sample_src)
                         sample_id = sample_identity(sample_src)
             elif existing_q is None:
                 print(f"{label('short')}≤{mini_min:.0f}s, full VMAF")
@@ -954,9 +943,6 @@ def process_videos(cfg, engine):
                     measure_fn=lambda ref, dist, q: measure(
                         ref, dist, q, tag="sample"),
                     probe_fn=probe_video,
-                    s2_fn=lambda ref, dist, m, ri: engine.ssimu2_info(
-                        ref, dist, m, cfg, ref_index=ri),
-                    s2_ref_index=sample_idx,
                 )
                 t_vmaf += vt
             else:
@@ -965,9 +951,6 @@ def process_videos(cfg, engine):
                     decay_prior=dec_prior,
                     measure_fn=lambda ref, dist, q: measure(ref, dist, q),
                     probe_fn=probe_video,
-                    s2_fn=lambda ref, dist, m, ri: engine.ssimu2_info(
-                        ref, dist, m, cfg, ref_index=ri),
-                    s2_ref_index=full_idx,
                 )
                 t_vmaf += vt
 
@@ -1046,9 +1029,6 @@ def process_videos(cfg, engine):
             full_search = not sample_src and existing_q is None
             full_probes = search_state if full_search else {}
 
-            # SSIMU2 info per full-encode quantizer (display only).
-            s2_seen = dict(full_probes.get("ssimu2", {}))
-
             def size_kbps_suffix(path, kbps):
                 """Trailing 'size  video-kbps' field for a full-encode result
                 line, mirroring the sample probe lines (file size then
@@ -1071,15 +1051,11 @@ def process_videos(cfg, engine):
                 print(f"{label('verify')}Full VMAF...")
                 t0 = time.time()
                 best_vmaf = measure(filepath, dst_path(best_q), best_q)
-                s2_seen[best_q] = engine.ssimu2_info(
-                    filepath, dst_path(best_q), meta, cfg, ref_index=full_idx,
-                )
                 t_vmaf += time.time() - t0
                 actual_kbps_now = video_kbps(dst_path(best_q), meta["duration"])
                 print(
                     f"{'':>{LABEL_W + 1}}"
                     f"{fmt_vmaf(best_vmaf, target, cfg['vmaf_tolerance'])}"
-                    f"{fmt_s2(s2_seen[best_q])}"
                     f"{size_kbps_suffix(dst_path(best_q), actual_kbps_now)}"
                 )
 
@@ -1410,12 +1386,6 @@ def process_videos(cfg, engine):
                 full_encode(try_q)
                 t0 = time.time()
                 adj = measure(filepath, dst_path(try_q), try_q)
-                if (math.isfinite(adj.get("mean", float("nan")))
-                        and try_q not in s2_seen):
-                    s2_seen[try_q] = engine.ssimu2_info(
-                        filepath, dst_path(try_q), meta, cfg,
-                        ref_index=full_idx,
-                    )
                 t_vmaf += time.time() - t0
                 if not math.isfinite(adj.get("mean", float("nan"))):
                     break
@@ -1426,7 +1396,6 @@ def process_videos(cfg, engine):
                 print(
                     f"{'':>{LABEL_W + 1}}"
                     f"{fmt_vmaf(adj, target, cfg['vmaf_tolerance'])}"
-                    f"{fmt_s2(s2_seen.get(try_q))}"
                     f"{size_kbps_suffix(dst_path(try_q), adj_kbps)}"
                 )
                 full_points[try_q] = {"vmaf": adj, "kbps": adj_kbps}
@@ -1552,21 +1521,6 @@ def process_videos(cfg, engine):
                 )
                 continue
 
-            # Final SSIMU2 info: reuse the search/verify/refine measurement
-            # of this exact encode when there is one, otherwise (a
-            # floor-bound full-file probe, whose VMAF and SSIMU2 were
-            # skipped) measure once now. Membership, not the value:
-            # a None there is a skip or a failure already announced, and
-            # measuring again would only repeat it.
-            if best_q in s2_seen:
-                extra_s2 = s2_seen[best_q]
-            else:
-                t0 = time.time()
-                extra_s2 = engine.ssimu2_info(
-                    filepath, final, meta, cfg, ref_index=full_idx,
-                )
-                t_vmaf += time.time() - t0
-
             saved = (1.0 - out_sz / in_sz) * 100
             # This encode's video bitrate was already read: by the refine
             # loop for a point it measured, otherwise by the verify or the
@@ -1592,11 +1546,6 @@ def process_videos(cfg, engine):
                 f"  {fmt_vmaf(best_vmaf, target, cfg['vmaf_tolerance'])}"
                 f"{kbps_final}"
             )
-            if extra_s2:
-                print(
-                    f"   {DIM}SSIMU2 {extra_s2['mean']:.2f}"
-                    f"  P5 {extra_s2['p5']:.2f}  (info only){RESET}"
-                )
             print(
                 f" {CHECK} {in_str} -> {BOLD}{out_str}{RESET}"
                 f" saved {GREEN}{BOLD}{saved:.1f}%{RESET}"
@@ -1631,14 +1580,6 @@ def process_videos(cfg, engine):
                                 p.unlink()
                         except OSError:
                             pass
-            # The search source's index goes with the file it indexes:
-            # left behind, it is junk no later run ever reads.
-            if sample_idx:
-                try:
-                    if not sample_src.exists():
-                        sample_idx.unlink(missing_ok=True)
-                except OSError:
-                    pass
 
     print(SEP)
     if stats["proc"] > 0:

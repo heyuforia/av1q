@@ -9,14 +9,14 @@ import math
 import subprocess
 import threading
 
-from .. import chunks, segments, ssimu2
+from .. import chunks, segments
 from ..constants import FALLBACK_MAXRATE, MAXRATE_FACTOR
 from ..crop import crop_token
 from ..probe import (
     content_light_str, high_bit_depth, res_tier, svt_mastering_display,
 )
 from ..sharpen import sharpen_filter, sharpen_token
-from ..tools import ffmpeg_exe, find_ffvship_optional
+from ..tools import ffmpeg_exe
 from ..util import _temp_files, fmt_cmd, own_process_group
 from .base import Engine, Grid
 
@@ -365,11 +365,9 @@ class SvtAv1FfmpegEngine(Engine):
         return enc_signature(cfg, crop)
 
     def setup(self, cfg):
-        # Probe (and on first run auto-download) FFVship up front so any
-        # download happens before the seed prompt — not mid-search. The
-        # result is cached; every later call is instant. av1q itself has
-        # no required tool binaries.
-        find_ffvship_optional()
+        # Nothing to find: ffmpeg is this engine's only program, and the
+        # launch checks it for every engine.
+        pass
 
     def encode(self, source, dest, meta, q, cfg,
                show_progress=False, resumable=False, job=None):
@@ -402,11 +400,6 @@ class SvtAv1FfmpegEngine(Engine):
         if piece.end is not None and last > piece.end - 1000:
             return None
         return first
-
-    def ssimu2_info(self, ref, dist, meta, cfg, ref_index=None):
-        return ssimu2.measure_ssimu2_display(
-            ref, dist, meta, cfg["cache_dir"], ref_index=ref_index,
-        )
 
     def dst_name(self, stem, q, token, ext):
         return f"{stem}_CQ{q}{token}{ext}"

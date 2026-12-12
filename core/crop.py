@@ -7,7 +7,7 @@ import time
 
 from .analyze import scene_analysis
 from .constants import MIN_SCENE_DURATION
-from .probe import frame_geometry
+from .probe import display_transformed
 from .sampling import select_samples
 from .tools import ffmpeg_exe
 from .ui import BOLD, CHECK, CROSS, DIM, GREEN, ORANGE, RESET, label
@@ -416,8 +416,7 @@ def detect_crop_for_file(source, meta, cfg, file_hash):
     # a display matrix is not scanned: an upright portrait measured
     # against landscape dimensions used to come out as a confident
     # square crop.
-    geo = frame_geometry(source)
-    if geo and geo["transformed"]:
+    if display_transformed(source):
         samples, crops = [], []
         result = {
             "crop": None, "confidence": "low",

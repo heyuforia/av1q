@@ -85,13 +85,6 @@ def fmt_vmaf(vm, target, tol):
     )
 
 
-def fmt_s2(s2):
-    """Dim SSIMU2 info field appended to a VMAF result line ('' when absent)."""
-    if not s2:
-        return ""
-    return f"  {DIM}SSIMU2 {s2['mean']:.2f}  P5 {s2['p5']:.2f}{RESET}"
-
-
 LABEL_W = 10  # width of the stage-label column on every per-file line
 
 

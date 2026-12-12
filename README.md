@@ -22,7 +22,6 @@ For every file:
 - **Bitrate floors.** Per-resolution minimums (1 Mbps at 720p, 1.8 at 1080p, 2.5 at 1440p, 4.5 at 2160p, 8 at 4320p) prevent VMAF-misleading low-bitrate encodes. They're starvation backstops, not targets. A file's resolution is the 16:9 screen its picture fills in width or height, so a widescreen film stored without its black bars (1920x800) counts as 1080p, and a portrait clip counts like its landscape twin.
 - **Scene-based sampling.** Fast quality estimation, so the search never encodes the whole file.
 - **P5 quality reporting.** The 5th-percentile worst-frame VMAF is reported next to the mean, so you can spot files whose worst moments lag.
-- **SSIMULACRA2 reporting.** With sharpening off (`--sharpen 0`), every VMAF score is shown next to a GPU-computed [SSIMULACRA2](https://github.com/cloudinary/ssimulacra2) score as a second opinion. Informational only, it never influences the encode.
 - **HDR and color preservation.** Carries over color primaries, transfer, matrix, and range, plus the HDR10 mastering display and content light level metadata.
 - **10-bit output** by default, with film grain synthesis.
 - **Hardware-accelerated decoding.** CUDA, D3D11VA (Windows), VideoToolbox (macOS), and VAAPI (Linux) speed up quality measurement and scene detection. Encoding itself is always CPU.
@@ -46,7 +45,6 @@ av1q uses the ffmpeg on your PATH by default. To run a specific build instead, p
 ### Optional
 
 - [colorama](https://pypi.org/project/colorama/) for Windows terminal colors (`pip install colorama`). Works without it.
-- [FFVship](https://codeberg.org/Line-fr/Vship) powers the SSIMULACRA2 info scores. On Windows it downloads automatically on first run, picking the build that matches your GPU (NVIDIA, AMD, or generic Vulkan). Without it the SSIMULACRA2 column disappears and everything else works the same.
 - GPU VMAF scoring on NVIDIA cards. On Windows with an NVIDIA card, av1q downloads a second, small ffmpeg on first run (about 12 MB, checksum verified) and uses it only to compute VMAF scores on the card. In a first test that was about 1.8 times faster, with scores that match the CPU. No official ffmpeg build includes the GPU VMAF filter yet, so it comes from [av1q-gpu-vmaf](https://github.com/heyuforia/av1q-gpu-vmaf), built in the open from the official sources. Your encodes still use your own ffmpeg. If the download fails, or on any other card, VMAF is computed on the CPU as before.
 
 ## Usage
@@ -109,7 +107,7 @@ python av1q.py --sharpen 0.3
 python av1q.py --sharpen 0
 ```
 
- VMAF is measured against the source sharpened the same way, so the quality target still means what it says. Measured against the original, the standard VMAF model would score the sharpening itself as a quality gain, and the search would spend that gain on a lower quality setting. The encoder has to keep the added edge detail, so expect larger files at the same target wherever VMAF sets the size; where the bitrate floor sets it, the size stays the same. Sharpened outputs carry `_sharp0.5` in their name and sit beside unsharpened ones, so the two are easy to compare by eye. The SSIMULACRA2 column is off on a sharpened run, and one line at the top of the run says so: FFVship reads both files as they are and cannot sharpen the source side, so it would count the sharpening as damage.
+ VMAF is measured against the source sharpened the same way, so the quality target still means what it says. Measured against the original, the standard VMAF model would score the sharpening itself as a quality gain, and the search would spend that gain on a lower quality setting. The encoder has to keep the added edge detail, so expect larger files at the same target wherever VMAF sets the size; where the bitrate floor sets it, the size stays the same. Sharpened outputs carry `_sharp0.5` in their name and sit beside unsharpened ones, so the two are easy to compare by eye.
 
 ### Options
 

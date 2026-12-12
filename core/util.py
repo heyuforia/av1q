@@ -20,9 +20,9 @@ _log_seq = itertools.count()  # next() is atomic under the GIL
 
 @contextlib.contextmanager
 def suppress_win_error_dialog():
-    """Stop a child process that fails to start — e.g. FFVship's
-    0xc0000142 DLL-init crash — from popping a modal Windows error box
-    that blocks the batch until it's clicked away.
+    """Stop a child process that fails to start — e.g. a 0xc0000142
+    DLL-init crash — from popping a modal Windows error box that blocks
+    the batch until it's clicked away.
 
     A child inherits its parent's process error mode at spawn time, so
     setting SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX across the
@@ -213,7 +213,7 @@ def _short_path_win(s):
 def ascii_dir(path):
     """An all-ASCII spelling of an existing folder, for output paths
     handed to a Windows program that reads its arguments as ANSI
-    (SvtAv1EncApp, FFVship): the folder itself, or its 8.3 alias. None
+    (SvtAv1EncApp): the folder itself, or its 8.3 alias. None
     when neither is ASCII (8.3 names are off on that volume). File names
     written inside it are ours and already ASCII.
     """
@@ -222,43 +222,6 @@ def ascii_dir(path):
         return path
     short = _short_path_win(s)
     return Path(short) if short and short.isascii() else None
-
-
-def ascii_path(path, scratch_dir):
-    """An all-ASCII spelling of `path` for a Windows program that reads its
-    file arguments as ANSI (FFVship's bundled FFMS2), plus any temp link to
-    clean up afterward.
-
-    A non-ASCII path is '?'-mangled on the ANSI command line and can't be
-    opened, so callers pass the returned spelling in place of the raw path.
-    Returns (usable_path, link):
-      * (path, None)   already ASCII, or non-Windows — nothing to do.
-      * (short, None)  the volume's 8.3 alias — stable, no new file.
-      * (link, link)   an ASCII-named hardlink in scratch_dir; the caller
-                       unlinks `link` when done.
-      * (None, None)   no ASCII spelling possible — drop the optional work.
-    """
-    s = str(path)
-    if s.isascii() or os.name != "nt":
-        return path, None
-    short = _short_path_win(s)
-    if short and short.isascii():
-        return Path(short), None
-    # Content-addressed hardlink: same inode as the file, ASCII name.
-    # Same-volume only; a cross-volume link raises OSError and the optional
-    # work is dropped. Recreated every call (never reused) so a link left
-    # by a hard-killed prior run can't feed a stale inode.
-    try:
-        scratch_dir.mkdir(parents=True, exist_ok=True)
-        suffix = path.suffix if path.suffix.isascii() else ""
-        tag = hashlib.sha256(s.encode()).hexdigest()[:16]
-        link = scratch_dir / f"_ascii_{tag}{suffix}"
-        if link.exists():
-            link.unlink()
-        os.link(s, link)
-        return link, link
-    except OSError:
-        return None, None
 
 
 def partial_hash(filepath, block=1 << 16):

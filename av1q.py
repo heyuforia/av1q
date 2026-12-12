@@ -17,7 +17,7 @@ sys.dont_write_bytecode = True  # don't litter core/ with __pycache__
 # av1q-essential.py import the shared helper names from here.
 from core.ui import (
     GREEN, ORANGE, PURPLE, RED, RESET, BOLD, DIM, CHECK, CROSS, SEP, MIDDOT,
-    fmt_time, fmt_size, vmaf_pass_color, fmt_s2, label,
+    fmt_time, fmt_size, vmaf_pass_color, label,
 )
 from core.constants import (
     VIDEO_EXTENSIONS, INTRA_ONLY_CODECS, TARGET_VMAF_BY_RES,
@@ -36,8 +36,7 @@ from core.bitrate import (
 from core.analyze import detect_scenes, analyze_complexity, get_keyframes
 from core.sampling import sampling_plan, select_samples, extract_samples
 from core.vmaf import measure_vmaf
-from core.tools import _http_download, find_ffvship_optional
-from core.ssimu2 import measure_ssimu2_display
+from core.tools import _http_download
 from core.cache import load_cache
 from core.calibrate import (
     COHORT_SHRINK_K, calibration_offset, load_global_calibration,
@@ -90,7 +89,7 @@ def search_cq(source, meta, target, cache, cache_path,
     Compat wrapper over the shared brain (core.search.search) with av1q's
     integer-CQ engine. The measurement closures resolve this module's
     globals at call time, so monkeypatching av1q.vmaf_cached /
-    av1q.probe_video / av1q.measure_ssimu2_display keeps working.
+    av1q.probe_video keeps working.
     """
     return core_search.search(
         source, meta, target, enc_func, cfg, _ENGINE,
@@ -98,9 +97,6 @@ def search_cq(source, meta, target, cache, cache_path,
         measure_fn=lambda ref, dist, q: vmaf_cached(
             ref, dist, meta, q, cache, cache_path, threads, tag=tag),
         probe_fn=lambda f: probe_video(f),
-        s2_fn=lambda ref, dist, m, ri: measure_ssimu2_display(
-            ref, dist, m, cfg["cache_dir"], ref_index=ri),
-        s2_ref_index=core_search.search_ref_index(_ENGINE, cfg, source, tag),
     )
 
 

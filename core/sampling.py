@@ -571,13 +571,15 @@ def clean_sample_source(concat, meta, cfg):
     losslessly-coded CFR file. Returns the clean path, or None on failure.
 
     The raw concat has timestamp seams at clip boundaries (stream-copy
-    cuts), and the two consumers of the sample disagree on them: ffmpeg's
-    CFR Y4M feed duplicates frames at the seams while FFVship's FFMS2
-    index does not — measured 745 vs 742 frames on a 2-clip concat, which
-    misaligns every frame after the first seam and collapses SSIMU2 to
-    garbage. One lossless pass (x264 qp0 is mathematically lossless)
-    gives both consumers the exact same frame sequence. av1q never needs
-    this because VMAF decodes both sides through a single ffmpeg process.
+    cuts), and the two readers of the sample disagree on them: ffmpeg's
+    CFR Y4M feed duplicates frames at the seams, while a reader that
+    takes the frames as stored does not — measured 745 vs 742 frames on
+    a 2-clip concat. Sample VMAF pairs the encode with this source by
+    frame index (measure_vmaf), so one duplicate misaligns every frame
+    after the first seam. One lossless pass (x264 qp0 is mathematically
+    lossless) gives the feed and the reference the exact same frame
+    sequence. av1q never needs this: its encoder runs inside ffmpeg and
+    takes the concat's frames as stored, with no CFR feed between.
     """
     clean = concat.with_name(concat.stem + "_clean.mkv")
     if clean.exists() and clean.stat().st_size > 0:
@@ -598,8 +600,9 @@ def clean_sample_source(concat, meta, cfg):
         "-c:v", "libx264", "-preset", "veryfast", "-qp", "0",
         "-pix_fmt", pix,
     ]
-    # FFVship reads colorspace from the file, so HDR tags must survive
-    # the lossless re-encode for PQ content to be interpreted correctly.
+    # The VMAF reference chain tonemaps HDR off the file's own color
+    # tags (measure_vmaf fills in only those the source itself lacks),
+    # so they must survive the lossless re-encode.
     if meta.get("cp") and meta.get("ct"):
         cmd += ["-color_primaries", meta["cp"], "-color_trc", meta["ct"]]
         if meta.get("cs"):
