@@ -4,7 +4,8 @@ contract)."""
 
 import json
 
-from .ui import DIM, RESET, label
+from . import ui
+from .ui import DIM, RESET
 
 
 def load_cache(cache_dir, file_hash, sig):
@@ -29,7 +30,7 @@ def load_cache(cache_dir, file_hash, sig):
     except (OSError, ValueError):
         data = None
     if not isinstance(data, dict):
-        print(f"{label('cache')}{DIM}{cp.name} unreadable, starting fresh{RESET}")
+        ui.row("cache", f"{DIM}{cp.name} unreadable, starting fresh{RESET}")
         return fresh, cp
     if data.get("sig") != sig:
         return fresh, cp

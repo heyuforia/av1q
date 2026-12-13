@@ -14,7 +14,7 @@ from .probe import (
 )
 from .sharpen import sharpen_filter
 from .tools import ffmpeg_exe, ffprobe_exe
-from .ui import RED, RESET
+from . import ui
 from .util import (
     _temp_files, atomic_write_json, escape_filter_path, make_temp_log, run_cmd,
 )
@@ -298,7 +298,7 @@ def measure_vmaf(ref, dist, meta, subsample, threads, cache_dir):
     except (RuntimeError, OSError, ValueError) as e:
         # OSError and ValueError: an exit-0 run whose log is missing or
         # torn is the same failure, not a reason to fail the whole file.
-        print(f" {RED}VMAF error: {e}{RESET}")
+        ui.problem(f"VMAF error: {e}")
         try:
             if log.exists():
                 log.unlink()

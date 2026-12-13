@@ -10,7 +10,8 @@ from .constants import (
 )
 from .probe import detect_hwaccel, hw_decode_unsafe
 from .tools import ffmpeg_exe, ffprobe_exe
-from .ui import DIM, RESET, label
+from . import ui
+from .ui import DIM, RESET
 from .util import (
     _temp_files, atomic_write_json, escape_filter_path, make_temp_log,
     scan_budget,
@@ -25,7 +26,7 @@ def _fail(what, r=None, timeout=None):
     else:
         tail = (r.stderr or "").strip().splitlines()
         why = f"exit {r.returncode}" + (f": {tail[-1]}" if tail else "")
-    print(f"{label('analyze')}{DIM}{what} failed ({why}){RESET}")
+    ui.row("analyze", f"{DIM}{what} failed ({why}){RESET}")
 
 
 def detect_scenes(source, cfg, duration=None, profile=None):
@@ -113,7 +114,7 @@ def detect_scenes(source, cfg, duration=None, profile=None):
             for t, nxt in zip(starts, starts[1:] + [end])
         ]
     except OSError as e:
-        print(f"{label('analyze')}{DIM}scene scan failed ({e}){RESET}")
+        ui.row("analyze", f"{DIM}scene scan failed ({e}){RESET}")
         return None
     finally:
         try:
@@ -142,7 +143,7 @@ def _packet_rows(source, duration):
         _fail("packet scan", timeout=timeout)
         return None
     except OSError as e:
-        print(f"{label('analyze')}{DIM}packet scan failed ({e}){RESET}")
+        ui.row("analyze", f"{DIM}packet scan failed ({e}){RESET}")
         return None
     if r.returncode != 0:
         _fail("packet scan", r)
@@ -356,12 +357,12 @@ def scene_analysis(source, meta, cfg, file_hash):
                         for k in ("scenes", "complexity", "keyframes"))
                 and data.get("scene_cfg") == scene_cfg
                 and data.get("start_time", 0.0) == start_time):
-            print(f"{label('cache')}Using stored scene analysis")
+            ui.row("scenes", "Using stored scene analysis")
             return data["scenes"], data["complexity"], data["keyframes"]
         if data is None:
-            print(f"{label('cache')}{DIM}{path.name} unreadable, rescanning{RESET}")
+            ui.row("cache", f"{DIM}{path.name} unreadable, rescanning{RESET}")
 
-    print(f"{label('analyze')}Detecting scenes...")
+    ui.status("detecting scenes...")
     scenes = detect_scenes(
         source, cfg, meta["duration"], profile=meta.get("profile")
     )

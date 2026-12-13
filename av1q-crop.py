@@ -25,7 +25,7 @@ from av1q import (
     VIDEO_EXTENSIONS, SCENE_THRESHOLD, SHORT_THRESHOLD,
     SCAN_WINDOWS, WINDOW_DURATION, LIMIT_SDR, LIMIT_HDR, ROUND,
     MIN_KEEP_RATIO, AGREE_RATIO,
-    PURPLE, RESET, BOLD, DIM, CHECK, CROSS, SEP, label,
+    PURPLE, RESET, BOLD, DIM, CROSS,
     atomic_write_json,
     cleanup_temp,
     crop_scan_cfg,
@@ -35,35 +35,36 @@ from av1q import (
     detect_crop_for_file,
     run_launcher,
 )
+from core import ui
 
 
 def process_file(source, cfg):
     file_hash = partial_hash(source)
     sidecar = sidecar_path(cfg["cache_dir"], source, file_hash)
     if sidecar.exists() and not cfg["force"]:
-        print(f"{label('skip')}{DIM}sidecar exists (--force rewrites it){RESET}")
+        ui.row("skip", f"{DIM}sidecar exists (--force rewrites it){RESET}")
         return
 
     try:
         meta = probe_video(source)
     except Exception as e:
-        print(f" {CROSS} probe failed: {e}")
+        ui.verdict(False, f"probe failed: {e}")
         return
 
     # The same sources the encoders pass over: an audio-only container
     # has no picture to scan, and an AV1 source is never encoded, so a
     # sidecar for it would only ever be read by hand.
     if not meta["w"] or not meta["h"]:
-        print(f" {CROSS} No video stream, skipping")
+        ui.verdict(False, "No video stream, skipping")
         return
     if meta["codec"] == "av1":
-        print(f" {CHECK} Already AV1, skipping")
+        ui.verdict(True, "Already AV1, skipping")
         return
 
     sidecar_data = detect_crop_for_file(source, meta, cfg, file_hash)
 
     if cfg["dry_run"]:
-        print(f"{label('dry-run')}{DIM}sidecar not written{RESET}")
+        ui.row("dry-run", f"{DIM}sidecar not written{RESET}")
         return
 
     sidecar.parent.mkdir(parents=True, exist_ok=True)
@@ -126,7 +127,7 @@ def main():
     )
     cfg["cache_dir"].mkdir(parents=True, exist_ok=True)
 
-    print(f"{PURPLE}{BOLD}av1q-crop{RESET}\n{SEP}")
+    print(f"{PURPLE}{BOLD}av1q-crop{RESET}")
 
     if args.input.is_file():
         files = [args.input]
@@ -152,22 +153,20 @@ def main():
     total = len(files)
     t_start = time.time()
     for idx, f in enumerate(files, 1):
-        if idx > 1:
-            print(SEP)
-        print(f"{PURPLE}{BOLD}[{idx}/{total}]{RESET} {PURPLE}{f.name}{RESET}")
+        ui.file_head(idx, total, f.name)
         try:
             process_file(f, cfg)
         except KeyboardInterrupt:
             raise
         except Exception as e:
-            print(f" {CROSS} {e}")
+            ui.verdict(False, f"{e}")
         finally:
             cleanup_temp()
 
-    print(SEP)
     elapsed = time.time() - t_start
-    print(f"{CHECK} Scanned {BOLD}{total}{RESET} files in {BOLD}{elapsed:.1f}s{RESET}")
-    print(f"{CHECK} Done")
+    ui.batch_head("SCAN DONE")
+    ui.row("files", f"{BOLD}{total}{RESET}")
+    ui.row("time", f"{BOLD}{elapsed:.1f}s{RESET}")
     return 0
 
 

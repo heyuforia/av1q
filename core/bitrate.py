@@ -6,7 +6,8 @@ from pathlib import Path
 
 from .calibrate import RATIO_MAX, RATIO_MIN
 from .tools import ffprobe_exe
-from .ui import DIM, RESET, label
+from . import ui
+from .ui import DIM, RESET
 from .util import scan_budget
 
 
@@ -47,9 +48,10 @@ def video_kbps(filepath, duration):
         why = f"timed out after {timeout}s"
     except (OSError, ValueError) as e:
         why = str(e)
-    print(
-        f"{label('bitrate')}{DIM}video bitrate of {Path(filepath).name}"
-        f" unreadable ({why}){RESET}"
+    ui.row(
+        "bitrate",
+        f"{DIM}video bitrate of {Path(filepath).name}"
+        f" unreadable ({why}){RESET}",
     )
     return None
 

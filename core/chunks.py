@@ -34,7 +34,8 @@ from . import segments
 from .analyze import read_timeline
 from .constants import CHUNK_TIME, RESUMABLE_MIN_DURATION, WORKER_THREADS
 from .sampling import keyframe_seek
-from .ui import BOLD, DIM, GREEN, RESET, fmt_time, label
+from . import ui
+from .ui import BOLD, CHECK, DIM, GREEN, RESET, fmt_time
 from .util import _temp_files, partial_hash
 
 US = 1_000_000
@@ -89,9 +90,10 @@ def plan_chunks(source, meta, cfg):
         return None  # the packet scan printed why
     keyframes, jump = meta["timeline"]
     if jump is not None:
-        print(
-            f"{label('chunks')}{DIM}timestamps jump at {fmt_time(jump)},"
-            f" encoding in one piece{RESET}"
+        ui.row(
+            "pieces",
+            f"{DIM}timestamps jump at {fmt_time(jump)},"
+            f" encoding in one piece{RESET}",
         )
         return None
 
@@ -104,9 +106,9 @@ def plan_chunks(source, meta, cfg):
         cuts.append(keyframes[j])
         target = keyframes[j] + CHUNK_TIME
     if not cuts:
-        print(
-            f"{label('chunks')}{DIM}no keyframe to cut at,"
-            f" encoding in one piece{RESET}"
+        ui.row(
+            "pieces",
+            f"{DIM}no keyframe to cut at, encoding in one piece{RESET}",
         )
         return None
 
@@ -182,6 +184,11 @@ def encode_full(engine, source, dest, meta, q, cfg, show_progress=False):
     pieces it holds are kept, the missing ones encoded. It is deleted
     once dest is final. Pieces and manifest deliberately stay OUT of
     _temp_files: surviving Ctrl-C and crashes is their entire purpose.
+
+    The open phase decides the encode's line (ui.probes_open). In a
+    table of probes the bar stands where the caller's result row will
+    be and leaves nothing behind. Anywhere else the encode ends on a
+    line of its own with its time, on a terminal or off one.
     """
     grid = engine.grid
     q_key = grid.fmt(q)
@@ -203,27 +210,32 @@ def encode_full(engine, source, dest, meta, q, cfg, show_progress=False):
     pending = [p for p in pieces if str(p.index) not in manifest["done"]]
     kept = len(pieces) - len(pending)
     if kept and split:
-        print(
-            f"{label('resume')}{BOLD}{kept}{RESET} of {len(pieces)}"
-            f" pieces kept"
-        )
+        ui.row("resume", f"{BOLD}{kept}{RESET} of {len(pieces)} pieces kept")
     elif kept:
-        print(f"{label('resume')}encoded picture kept")
+        ui.row("resume", "encoded picture kept")
     elif split:
         workers = min(cfg["workers"], len(pieces))
-        print(
-            f"{label('chunks')}{BOLD}{len(pieces)}{RESET} pieces"
+        ui.row(
+            "pieces",
+            f"{BOLD}{len(pieces)}{RESET}"
             f"{DIM}, {workers} encoder{'s' if workers > 1 else ''}"
-            f" at once{RESET}"
+            f" at once{RESET}",
         )
 
     if pending:
+        in_table = ui.probes_open()
+        name = f"{engine.qname} {BOLD}{q_key}{RESET}"
+        t0 = time.time()
         _run_pool(
             engine, source, sdir, manifest, pieces, pending, split,
             meta, q, cfg, duration,
-            prefix=f"{label('encode')}{engine.qname} {BOLD}{q_key}{RESET}",
+            prefix=ui.probe_lead(q_key) if in_table else f"{ui.PAD}{name} ",
             show=show_progress and sys.stdout.isatty(),
         )
+        if not in_table:
+            ui.line(
+                f"{name}  {CHECK} {DIM}{fmt_time(time.time() - t0)}{RESET}"
+            )
 
     records = [manifest["done"][str(p.index)] for p in pieces]
     if len(records) == 1:
@@ -251,8 +263,8 @@ def encode_probe(engine, source, dest, meta, q, cfg, span_s,
     The encode runs on a worker thread, as a piece does: the main thread
     draws the bar from the job's reports, and stops the job's processes
     on Ctrl-C, which a worker never sees. The bar opens like the search's
-    result line for this quantizer and leaves no line behind, so that
-    line takes its place.
+    result row for this quantizer and leaves no line behind, so that
+    row takes its place.
     """
     job = Job(span_s)
     errors = []
@@ -266,11 +278,7 @@ def encode_probe(engine, source, dest, meta, q, cfg, span_s,
     worker = threading.Thread(target=work, daemon=True)
     bar = None
     if show_progress and sys.stdout.isatty():
-        bar = _Bar(
-            f"{label('search')}{engine.qname}"
-            f" {BOLD}{engine.grid.fmt(q)}{RESET}",
-            span_s, 0.0,
-        )
+        bar = _Bar(ui.probe_lead(engine.grid.fmt(q)), span_s, 0.0)
     try:
         worker.start()
         while worker.is_alive():
@@ -394,7 +402,10 @@ def _run_pool(engine, source, sdir, manifest, pieces, pending, split,
         raise
     finally:
         if bar:
-            bar.close(final=not errors and not failed.is_set())
+            if errors or failed.is_set():
+                bar.abandon()
+            else:
+                bar.clear()
     if errors:
         raise errors[0]
 
@@ -403,7 +414,9 @@ class _Bar:
     """The one progress line every running encoder feeds: the share of
     the picture encoded, the time left at this run's pace, that pace
     against real time, the encoders' frames per second together, and the
-    picture's bitrate so far."""
+    picture's bitrate so far. It never ends on a line of its own: the
+    caller prints what takes its place (clear), and an encode that
+    stopped keeps the bar where it stood (abandon)."""
 
     WIDTH = 20
 
@@ -411,15 +424,12 @@ class _Bar:
         self.prefix, self.total_s, self.resumed_s = prefix, total_s, resumed_s
         self.t0 = time.time()
         self.drawn = False
-        self._write(self.resumed_s, 0, 0.0)
+        ui.begin()
+        self.draw(self.resumed_s, 0, 0.0)
 
     def draw(self, done_s, size, fps):
-        self._write(done_s, size, fps)
-
-    def _write(self, done_s, size, fps, final=False):
         pct = (
-            100.0 if final
-            else max(0.0, min(100.0, done_s / self.total_s * 100))
+            max(0.0, min(100.0, done_s / self.total_s * 100))
             if self.total_s > 0 else 0.0
         )
         filled = int(self.WIDTH * pct / 100)
@@ -427,25 +437,27 @@ class _Bar:
             f"{DIM}[{RESET}{GREEN}{'█' * filled}{RESET}"
             f"{DIM}{'░' * (self.WIDTH - filled)}]{RESET}"
         )
-        parts = [f"{BOLD}{pct:5.1f}%{RESET}"]
-        if not final:
-            elapsed = time.time() - self.t0
-            speed = (done_s - self.resumed_s) / elapsed if elapsed > 0 else 0
-            if speed > 0:
-                left = max(0.0, self.total_s - done_s) / speed
-                parts.append(f"{fmt_time(left)} left")
-                parts.append(f"{speed:.2f}x")
-            if fps > 0:
-                parts.append(f"{fps:.1f}fps")
-            if size > 0 and done_s > 0:
-                parts.append(f"{size * 8 / 1000 / done_s:.0f}kbps")
-        sys.stdout.write(f"\r\033[K{self.prefix} {bar} {'  '.join(parts)}")
+        parts = []
+        elapsed = time.time() - self.t0
+        speed = (done_s - self.resumed_s) / elapsed if elapsed > 0 else 0
+        if speed > 0:
+            left = max(0.0, self.total_s - done_s) / speed
+            parts.append(f"{fmt_time(left)} left")
+            parts.append(f"{speed:.2f}x")
+        if fps > 0:
+            parts.append(f"{fps:.1f} fps")
+        if size > 0 and done_s > 0:
+            parts.append(f"{size * 8 / 1000 / done_s:.0f} kbps")
+        sys.stdout.write(
+            f"\r\033[K{self.prefix}{bar} {BOLD}{pct:5.1f}%{RESET}"
+            f"{ui.bar_parts(parts)}"
+        )
         sys.stdout.flush()
         self.drawn = True
 
-    def close(self, final):
-        if final:
-            self._write(self.total_s, 0, 0.0, final=True)
+    def abandon(self):
+        """Leave the bar on screen where the encode stopped, and end
+        its line."""
         if self.drawn:
             sys.stdout.write("\n")
             sys.stdout.flush()

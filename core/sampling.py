@@ -19,7 +19,8 @@ from .constants import (
 from .fit import fit_filter, fit_input, frame_facts
 from .probe import high_bit_depth, picture_timing
 from .tools import ffmpeg_exe
-from .ui import BOLD, DIM, MIDDOT, RED, RESET, label
+from . import ui
+from .ui import BOLD, DIM, MIDDOT, RESET
 from .util import _temp_files, clamp, run_cmd
 
 
@@ -92,9 +93,9 @@ def choose_samples(plan, scenes, complexity, keyframes, duration, cfg):
     plans = [plan, MINI_PLAN] if plan[2] == "standard" else [plan]
     for count, dur, mode in plans:
         if mode == "mini" and plan[2] == "mini":
-            print(
-                f"{label('short')}{duration:.0f}s source →"
-                f" mini-samples ({count}×{dur:.0f}s)"
+            ui.row(
+                "short",
+                f"{duration:.0f}s source → mini-samples ({count}×{dur:.0f}s)",
             )
         # The plan already decided sampling applies, so disarm
         # select_samples' own short-file bail-out and use the plan's clip
@@ -116,9 +117,10 @@ def choose_samples(plan, scenes, complexity, keyframes, duration, cfg):
         # must reach it too, or the plan steps down.
         need = min(count, max(2, count // 2))
         if not even and picked and len(picked) < need:
-            print(
-                f"{label('fallback')}scenes fill only {len(picked)} of"
-                f" {count} samples, switching to evenly-spaced"
+            ui.row(
+                "fallback",
+                f"scenes fill only {len(picked)} of"
+                f" {count} samples, switching to evenly-spaced",
             )
             picked = select_samples(
                 [], complexity, duration, count, keyframes, select_cfg,
@@ -132,7 +134,7 @@ def choose_samples(plan, scenes, complexity, keyframes, duration, cfg):
                 "evenly-spaced samples" if even
                 else f"samples from {BOLD}{len(scenes)}{RESET} scenes"
             )
-            print(f"{label('scenes')}{BOLD}{len(picked)}{RESET} {info}")
+            ui.row("scenes", f"{BOLD}{len(picked)}{RESET} {info}")
             return picked, clips, (count, dur, mode), even
         if len(picked) < need:
             why = (
@@ -148,7 +150,7 @@ def choose_samples(plan, scenes, complexity, keyframes, duration, cfg):
             f"switching to mini-samples ({MINI_PLAN[0]}×{MINI_PLAN[1]:.0f}s)"
             if mode == "standard" else "using full VMAF"
         )
-        print(f"{label('fallback')}{why}, {then}")
+        ui.row("fallback", f"{why}, {then}")
     return None
 
 
@@ -482,9 +484,10 @@ def extract_samples(source, scenes, keyframes, cfg, file_hash=None):
     )
 
     if concat_out.exists() and concat_out.stat().st_size > 0:
-        print(
-            f"{'':>11}{DIM}Samples: {concat_out.stat().st_size / 1e6:.1f}MB"
-            f" (cached) {MIDDOT} {where}{RESET}"
+        ui.row(
+            "samples",
+            f"{where} {DIM}{MIDDOT} {concat_out.stat().st_size / 1e6:.1f}MB"
+            f" (cached){RESET}",
         )
         return concat_out
 
@@ -518,10 +521,10 @@ def extract_samples(source, scenes, keyframes, cfg, file_hash=None):
             if clip.exists() and clip.stat().st_size > 0:
                 clips.append(clip)
         except RuntimeError as e:
-            print(f" {RED}Clip error: {e}{RESET}")
+            ui.problem(f"Clip error: {e}")
 
     if not clips:
-        print(f" {RED}No clips extracted{RESET}")
+        ui.problem("No clips extracted")
         return None
 
     # Bare names, resolved beside the list (as in core.segments): an
@@ -553,7 +556,7 @@ def extract_samples(source, scenes, keyframes, cfg, file_hash=None):
             raise RuntimeError("empty output")
         tmp.replace(out)
     except (RuntimeError, OSError) as e:
-        print(f" {RED}Concat error: {e}{RESET}")
+        ui.problem(f"Concat error: {e}")
         return None
     finally:
         for p in (*attempted, concat_list, tmp):
@@ -563,15 +566,16 @@ def extract_samples(source, scenes, keyframes, cfg, file_hash=None):
                 continue
             _temp_files.discard(p)
 
-    print(
-        f"{'':>11}{DIM}Samples: {out.stat().st_size / 1e6:.1f}MB"
-        f" {MIDDOT} {where}{RESET}"
+    ui.row(
+        "samples",
+        f"{where} {DIM}{MIDDOT} {out.stat().st_size / 1e6:.1f}MB{RESET}",
     )
     if not complete:
         _temp_files.add(out)
-        print(
-            f"{'':>11}{DIM}{len(clips)} of {len(spans)} clips cut; this"
-            f" set is not kept, the next run cuts it again{RESET}"
+        ui.row(
+            "",
+            f"{DIM}{len(clips)} of {len(spans)} clips cut; this"
+            f" set is not kept, the next run cuts it again{RESET}",
         )
     return out
 
@@ -605,7 +609,7 @@ def clean_sample_source(concat, meta, cfg):
     """
     clean = concat.with_name(concat.stem + "_clean.mkv")
     if clean.exists() and clean.stat().st_size > 0:
-        print(f"{'':>11}{DIM}Clean samples: {clean.stat().st_size / 1e6:.1f}MB (cached){RESET}")
+        ui.row("", f"{DIM}clean copy {clean.stat().st_size / 1e6:.1f}MB (cached){RESET}")
         return clean
 
     tmp = clean.with_suffix(".tmp.mkv")
@@ -652,10 +656,10 @@ def clean_sample_source(concat, meta, cfg):
         # run) is itself a temp: no later run can ever reuse it.
         if concat in _temp_files:
             _temp_files.add(clean)
-        print(f"{'':>11}{DIM}Clean samples: {clean.stat().st_size / 1e6:.1f}MB{RESET}")
+        ui.row("", f"{DIM}clean copy {clean.stat().st_size / 1e6:.1f}MB{RESET}")
         return clean
     except (RuntimeError, OSError) as e:
-        print(f" {RED}Sample clean-encode error: {e}{RESET}")
+        ui.problem(f"Sample clean-encode error: {e}")
         try:
             if tmp.exists():
                 tmp.unlink()

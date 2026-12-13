@@ -10,7 +10,8 @@ from .constants import MIN_SCENE_DURATION
 from .probe import display_transformed
 from .sampling import select_samples
 from .tools import ffmpeg_exe
-from .ui import BOLD, CHECK, CROSS, DIM, GREEN, ORANGE, RESET, label
+from . import ui
+from .ui import BOLD, CHECK, CROSS, DIM, GREEN, ORANGE, RESET
 from .util import _temp_files, escape_filter_path, make_temp_log
 
 # Scan policy: one home for av1q-crop's CLI defaults and the inline
@@ -399,7 +400,7 @@ def _scan_windows(source, meta, cfg, file_hash):
 def detect_crop_for_file(source, meta, cfg, file_hash):
     """Detect crop for one video. Returns the sidecar dict; does NOT
     write it. Prints per-window progress and a confidence-marked
-    summary in the pipeline's label column.
+    summary as keyed lines of the open phase.
     """
     is_hdr = bool(meta["hdr"])
     src_type = "HDR" if is_hdr else "SDR"
@@ -427,10 +428,11 @@ def detect_crop_for_file(source, meta, cfg, file_hash):
         }
     else:
         samples = _scan_windows(source, meta, cfg, file_hash)
-        print(
-            f"{label('crop scan')}{BOLD}{len(samples)}{RESET} windows · "
+        ui.row(
+            "crop scan",
+            f"{BOLD}{len(samples)}{RESET} windows · "
             f"{cfg['window_duration']:g}s each · "
-            f"{DIM}limit={limit_code} {src_type}{RESET}"
+            f"{DIM}limit={limit_code} {src_type}{RESET}",
         )
         crops = []
         for i, s in enumerate(samples):
@@ -441,9 +443,10 @@ def detect_crop_for_file(source, meta, cfg, file_hash):
             crops.append(c)
             marker = CHECK if c else CROSS
             cstr = f"{c[0]}:{c[1]}:{c[2]}:{c[3]}" if c else "—"
-            print(
-                f"{label('window')}{i + 1}/{len(samples)} @ "
-                f"{s['time']:.0f}s {marker} {DIM}{cstr}{RESET}"
+            ui.row(
+                "window",
+                f"{i + 1}/{len(samples)} @ "
+                f"{s['time']:.0f}s {marker} {DIM}{cstr}{RESET}",
             )
         result = aggregate_crops(
             crops, meta["w"], meta["h"],
@@ -481,9 +484,10 @@ def detect_crop_for_file(source, meta, cfg, file_hash):
         out = f"{w}:{h}:{x}:{y}"
     else:
         out = "(none)"
-    print(
-        f"{label('crop')}{color}{BOLD}{conf}{RESET}  "
-        f"{BOLD}{out}{RESET}  {DIM}({result['reason']}){RESET}"
+    ui.row(
+        "crop",
+        f"{color}{BOLD}{conf}{RESET}  "
+        f"{BOLD}{out}{RESET}  {DIM}({result['reason']}){RESET}",
     )
 
     return sidecar_data

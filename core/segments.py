@@ -24,7 +24,8 @@ import shutil
 
 from .probe import content_light_str, ffmpeg_mastering_display
 from .tools import ffmpeg_exe, ffmpeg_options, ffprobe_exe
-from .ui import DIM, RESET, label
+from . import ui
+from .ui import DIM, RESET
 from .util import atomic_write_json, run_cmd
 
 # ffmpeg's input options that set a stream's HDR10 static metadata,
@@ -366,7 +367,7 @@ def mux_with_source_streams(video, source, dest_tmp, probe=None,
     for maps, codecs, note in attempts:
         try:
             if note:
-                print(f"{label('mux')}{DIM}{note}{RESET}")
+                ui.row("mux", f"{DIM}{note}{RESET}")
             run_cmd(mux_cmd(maps, codecs))
             last_err = None
             break

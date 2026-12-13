@@ -16,7 +16,7 @@ sys.dont_write_bytecode = True  # don't litter core/ with __pycache__
 # launcher and the stable public import surface: av1q-crop.py and
 # av1q-essential.py import the shared helper names from here.
 from core.ui import (
-    GREEN, ORANGE, PURPLE, RED, RESET, BOLD, DIM, CHECK, CROSS, SEP, MIDDOT,
+    GREEN, ORANGE, PURPLE, RED, RESET, BOLD, DIM, CHECK, CROSS, MIDDOT,
     fmt_time, fmt_size, vmaf_pass_color, label,
 )
 from core.constants import (

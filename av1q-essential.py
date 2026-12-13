@@ -35,7 +35,7 @@ from av1q import (
     TARGET_VMAF_BY_RES, VMAF_OVERSHOOT,
     OUTPUT_CONTAINER, VMAF_TOLERANCE, BITRATE_MARGIN, SAMPLE_DURATION,
     MIN_SCENE_DURATION, SHORT_THRESHOLD, SCENE_THRESHOLD, SHARPEN_STRENGTH,
-    GREEN, ORANGE, PURPLE, RED, RESET, BOLD, DIM, CHECK, CROSS, SEP, MIDDOT,
+    GREEN, ORANGE, PURPLE, RED, RESET, BOLD, DIM, CHECK, CROSS, MIDDOT,
     run_cmd, cleanup_temp, atomic_write_json, make_temp_log, run_launcher,
     partial_hash, res_tier, calc_kbps, video_kbps, measured_kbps,
     effective_sample_floor, crop_token, initial_cq_seed, clamp,

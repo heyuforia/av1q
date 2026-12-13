@@ -57,9 +57,10 @@ from .sampling import (
 )
 from .sharpen import sharpen_token
 from .tools import have_ffmpeg, local_ffmpeg_dir, missing_ffmpeg_components
+from . import ui
 from .ui import (
-    BOLD, CHECK, CROSS, DIM, GREEN, LABEL_W, MIDDOT, ORANGE, PURPLE, RED,
-    RESET, SEP, fmt_size, fmt_time, fmt_vmaf, label,
+    BOLD, CHECK, CROSS, DIM, GREEN, MIDDOT, ORANGE, PURPLE, RED, RESET,
+    fmt_size, fmt_time, vmaf_pass_color,
 )
 from .util import atomic_write_json, clamp, cleanup_temp, partial_hash
 
@@ -145,7 +146,7 @@ def process_videos(cfg, engine):
     # they bound the search, and there is no search.
     force_q = cfg.get("force_q")
 
-    print(f"{PURPLE}{BOLD}{engine.banner}{RESET}{engine.banner_extra}\n{SEP}")
+    print(f"{PURPLE}{BOLD}{engine.banner}{RESET}{engine.banner_extra}")
 
     # A build dropped into the av1q folder silently outranks whatever
     # is on PATH, so name the folder that won: a local build missing
@@ -158,10 +159,8 @@ def process_videos(cfg, engine):
     # (or --workers), invisible otherwise.
     if cfg["resume_encodes"] and cfg["workers"] > 1:
         notes.append(f"encoders: {cfg['workers']} at once")
-    if notes:
-        for note in notes:
-            print(f"{DIM}{note}{RESET}")
-        print(SEP)
+    for note in notes:
+        print(f"{DIM}{note}{RESET}")
 
     # Interactive seed prompt: lets a batch of similar files start the
     # search at a known-good quantizer instead of the automatic seed
@@ -170,6 +169,7 @@ def process_videos(cfg, engine):
     # runs must not block.
     if (force_q is None and engine.seed_override(cfg) is None
             and sys.stdin.isatty()):
+        print()
         while True:
             try:
                 raw = input(
@@ -194,7 +194,6 @@ def process_videos(cfg, engine):
                 continue
             cfg[engine.seed_key] = val
             break
-        print(SEP)
 
     input_dir.mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -253,7 +252,7 @@ def process_videos(cfg, engine):
                 prior.append((f, fh))
         if prior:
             print(
-                f"{ORANGE}{BOLD}{len(prior)}{RESET}{ORANGE} of {total}"
+                f"\n{ORANGE}{BOLD}{len(prior)}{RESET}{ORANGE} of {total}"
                 f" video(s) already encoded in a previous run:{RESET}"
             )
             for f, _ in prior[:5]:
@@ -271,7 +270,6 @@ def process_videos(cfg, engine):
                 raw = ""
             if raw in ("y", "yes"):
                 seeded_redo = {fh for _, fh in prior}
-            print(SEP)
 
     # `failed` counts files that stopped on an error, not the ones skipped
     # or deleted by design; any makes the run's exit code 1.
@@ -289,6 +287,10 @@ def process_videos(cfg, engine):
     mini_min = MINI_SAMPLE_COUNT * MINI_SAMPLE_DURATION * MINI_SAMPLE_MIN_RATIO
 
     all_qs = grid.span(min_q, max_q)
+    # True while the last thing printed is a file's block or the launch
+    # lines: the next one-line skip then starts after a blank line, and
+    # the skips after it follow with none between them.
+    after_block = True
 
     for idx, filepath in enumerate(files, 1):
         sample_src = sample_concat = None
@@ -437,50 +439,63 @@ def process_videos(cfg, engine):
                     # interrupted encode left behind here — they can
                     # hold most of a movie's video stream.
                     core_segments.cleanup_file_segments(root_cache, file_hash)
-                    print(f" {PURPLE}{filepath.name:<30}{RESET} {skip_note}")
+                    ui.reset()
+                    if after_block:
+                        print()
+                        after_block = False
+                    print(
+                        f"{PURPLE}{idx}/{total}  {filepath.name}{RESET}"
+                        f"  {skip_note}"
+                    )
                     continue
 
-            if idx > 1:
-                print(SEP)
-            print(f"{PURPLE}{BOLD}[{idx}/{total}]{RESET} {PURPLE}{filepath.name}{RESET}")
-            if file_hash in seeded_redo:
-                print(
-                    f"{label('redo')}{DIM}previous results cleared, searching"
-                    f" from seed {engine.qname}"
-                    f" {grid.fmt(grid.quantize(user_seed))}{RESET}"
-                )
-
-            meta = probe_video(filepath)
-
-            # File info line
+            # The header carries the source's facts, so it waits for the
+            # probe. It prints whether the probe answered or not: a
+            # probe's error must land under its file's name.
+            after_block = True
             in_sz = filepath.stat().st_size
-            res_str = f"{meta['w']}x{meta['h']}" if meta["w"] and meta["h"] else "?"
-            codec_str = (meta["codec"] or "?").upper()
-            sz_str = fmt_size(in_sz)
-            src_kbps = f"{meta['bitrate'] // 1000}kbps" if meta.get("bitrate") else ""
-            dur_str = fmt_time(meta["duration"]) if meta["duration"] > 0 else ""
-            hdr_str = "HDR" if meta["hdr"] else ""
-            info_parts = [p for p in [res_str, codec_str, sz_str, src_kbps, dur_str, hdr_str] if p]
-            sep = f" {MIDDOT} "
-            print(f"      {DIM}{sep.join(info_parts)}{RESET}")
+            info_parts = []
+            try:
+                meta = probe_video(filepath)
+                info_parts = [p for p in [
+                    f"{meta['w']}x{meta['h']}" if meta["w"] and meta["h"] else "?",
+                    (meta["codec"] or "?").upper(),
+                    fmt_size(in_sz),
+                    f"{meta['bitrate'] // 1000} kbps" if meta.get("bitrate") else "",
+                    fmt_time(meta["duration"]) if meta["duration"] > 0 else "",
+                    "HDR" if meta["hdr"] else "",
+                ] if p]
+            finally:
+                ui.file_head(
+                    idx, total, filepath.name, f" {MIDDOT} ".join(info_parts),
+                )
 
             # An audio-only container (a podcast .mp4, a music .webm)
             # probes with no picture at all; every stage below maps
             # 0:v:0 and would fail one by one.
             if not meta["w"] or not meta["h"]:
-                print(f" {CROSS} No video stream, skipping")
+                ui.verdict(False, "No video stream, skipping")
                 continue
 
             if meta["codec"] == "av1":
-                print(f" {CHECK} Already AV1, skipping")
+                ui.verdict(True, "Already AV1, skipping")
                 continue
 
             # Engine gate: sources this engine cannot process (e.g. VFR
             # for the CFR-only Y4M pipe).
             gate_reason = engine.gate(filepath, meta)
             if gate_reason:
-                print(f" {CROSS} {gate_reason}")
+                ui.verdict(False, gate_reason)
                 continue
+
+            ui.phase("PREPARE")
+            if file_hash in seeded_redo:
+                ui.row(
+                    "redo",
+                    f"{DIM}previous results cleared, searching"
+                    f" from seed {engine.qname}"
+                    f" {grid.fmt(grid.quantize(user_seed))}{RESET}",
+                )
 
             # Crop resolution. A fresh --auto-crop scan applies its own
             # result directly (its verdict line was just printed) and
@@ -497,15 +512,16 @@ def process_videos(cfg, engine):
                         filepath, meta, crop_scan_cfg(cfg), file_hash,
                     )
                 except Exception as e:
-                    print(f"{label('crop err')}{e}")
+                    ui.row("crop err", f"{e}")
                 else:
                     try:
                         sidecar.parent.mkdir(parents=True, exist_ok=True)
                         atomic_write_json(sidecar, data, indent=2)
                     except OSError as e:
-                        print(
-                            f"{label('crop')}{DIM}sidecar not written"
-                            f" ({e}); the next run scans again{RESET}"
+                        ui.row(
+                            "crop",
+                            f"{DIM}sidecar not written"
+                            f" ({e}); the next run scans again{RESET}",
                         )
                     if cfg["use_crops"]:
                         meta["crop"] = sidecar_crop(data, file_hash)[0]
@@ -514,21 +530,21 @@ def process_videos(cfg, engine):
                     cache_dir, filepath, file_hash
                 )
                 if meta["crop"]:
-                    print(f"{label('crop')}{BOLD}{meta['crop']}{RESET}")
+                    ui.row("crop", f"{BOLD}{meta['crop']}{RESET}")
                 elif note:
-                    print(f"{label('crop')}{DIM}{note}{RESET}")
+                    ui.row("crop", f"{DIM}{note}{RESET}")
             dst_path = make_dst_path(meta["crop"])
             # In meta beside the crop: every chain that applies the crop
             # (the encoders' feeds, the VMAF reference) sharpens after it.
             meta["sharpen"] = cfg.get("sharpen")
             if meta["sharpen"]:
-                print(f"{label('sharpen')}CAS {BOLD}{meta['sharpen']:g}{RESET}")
+                ui.row("sharpen", f"CAS {BOLD}{meta['sharpen']:g}{RESET}")
 
             # Source facts the encodes state themselves (HDR10 static
             # metadata, plus whatever the engine adds).
             hdr_note = engine.prepare_meta(filepath, meta, cfg)
             if hdr_note:
-                print(f"{label('hdr')}{DIM}{hdr_note}{RESET}")
+                ui.row("hdr", f"{DIM}{hdr_note}{RESET}")
 
             # Which settings made the file at each output name. A name
             # carries only the quantizer, the crop and the sharpening, so
@@ -573,9 +589,10 @@ def process_videos(cfg, engine):
                 if (d.exists() and isinstance(made, dict)
                         and made.get("enc_tag") == enc_tag
                         and made.get("size") == d.stat().st_size):
-                    print(
-                        f"{label('reuse')}{engine.qname}"
-                        f" {BOLD}{grid.fmt(q)}{RESET} encode exists"
+                    ui.row(
+                        "reuse",
+                        f"{engine.qname} {BOLD}{grid.fmt(q)}{RESET}"
+                        f" encode exists",
                     )
                     return d
                 t0 = time.time()
@@ -601,17 +618,18 @@ def process_videos(cfg, engine):
             # quantizer, so the file is the deliverable, not a failed
             # compression bet.
             if force_q is not None:
-                print(
-                    f"{label('forced')}{engine.qname}"
-                    f" {BOLD}{grid.fmt(force_q)}{RESET}"
-                    f" {DIM}(skipping search){RESET}"
+                ui.phase("ENCODE")
+                ui.row(
+                    "forced",
+                    f"{engine.qname} {BOLD}{grid.fmt(force_q)}{RESET}"
+                    f" {DIM}(skipping search){RESET}",
                 )
                 # A file these settings already made at this quantizer,
                 # by any earlier run, is that encode and is reused
                 # (unless --overwrite forgot the record above).
                 final = full_encode(force_q)
                 if not final.exists():
-                    print(f" {CROSS} Final encode missing")
+                    ui.verdict(False, "Final encode missing")
                     _file_error = True
                     continue
                 core_segments.cleanup_file_segments(root_cache, file_hash)
@@ -631,32 +649,25 @@ def process_videos(cfg, engine):
                 cache["forced"] = forced
                 atomic_write_json(cp, cache)
 
-                saved = (1.0 - out_sz / in_sz) * 100
                 out_kbps = result_kbps(
                     video_kbps(final, meta["duration"]), out_sz,
                     meta["duration"],
                 )
-                kbps_final = (
-                    f"  {DIM}{MIDDOT}{RESET}  {BOLD}{out_kbps}kbps{RESET}"
-                    if out_kbps else ""
-                )
-                print(SEP)
-                print(
-                    f" {CHECK} {engine.qname}"
-                    f" {BOLD}{grid.fmt(force_q)}{RESET}{kbps_final}"
-                )
-                sv_color = GREEN if out_sz < in_sz else RED
-                print(
-                    f" {CHECK} {fmt_size(in_sz)} ->"
-                    f" {BOLD}{fmt_size(out_sz)}{RESET}"
-                    f" saved {sv_color}{BOLD}{saved:.1f}%{RESET}"
-                )
+                ui.phase("RESULT", color=GREEN)
+                ui.size_rows(in_sz, out_sz)
                 if out_sz >= in_sz:
-                    print(
-                        f" {ORANGE}Larger than the source — kept"
-                        f" (forced {engine.qname}){RESET}"
+                    ui.row(
+                        "",
+                        f"{ORANGE}kept, because {engine.qname} is"
+                        f" forced{RESET}",
                     )
-                print(f"   {DIM}Enc {fmt_time(t_enc)}{RESET}")
+                if out_kbps:
+                    ui.row("bitrate", ui.bitrate_text(out_kbps))
+                ui.row(
+                    "setting",
+                    f"{engine.qname} {BOLD}{grid.fmt(force_q)}{RESET}"
+                    f" {DIM}(forced)   encode {fmt_time(t_enc)}{RESET}",
+                )
 
                 stats["proc"] += 1
                 stats["saved"] += in_sz - out_sz
@@ -703,9 +714,10 @@ def process_videos(cfg, engine):
                         f" {grid.fmt(grid.quantize(user_seed))} not used:"
                         f" search already done){RESET}"
                     )
-                print(
-                    f"{label('resume')}{engine.qname} {BOLD}{grid.fmt(existing_q)}{RESET}"
-                    f" from previous search{seed_note}"
+                ui.row(
+                    "resume",
+                    f"{engine.qname} {BOLD}{grid.fmt(existing_q)}{RESET}"
+                    f" from previous search{seed_note}",
                 )
 
             sample_clips = sample_src = sample_id = sample_at_best = None
@@ -730,7 +742,10 @@ def process_videos(cfg, engine):
 
             if existing_q is None and plan:
                 if meta["codec"] in INTRA_ONLY_CODECS:
-                    print(f"{label('skip')}Intra-only codec ({meta['codec']}), using even samples")
+                    ui.row(
+                        "codec",
+                        f"Intra-only ({meta['codec']}), using even samples",
+                    )
                 # Stored per source in the shared cache root, so the
                 # inline crop scan, av1q-crop, and the other pipeline
                 # all read the one scan.
@@ -747,7 +762,7 @@ def process_videos(cfg, engine):
                 if chosen:
                     sample_scenes, sample_clips, (_, _, mode), even_sampling = chosen
                     mini_sampling = mode == "mini"
-                    print(f"{label('extract')}Extracting samples...")
+                    ui.status("extracting samples...")
                     sample_concat = extract_samples(
                         filepath, sample_scenes, keyframes, cfg,
                         file_hash=file_hash,
@@ -764,7 +779,9 @@ def process_videos(cfg, engine):
                     # even on a feature film where every probe is a full
                     # encode.
                     if not sample_src:
-                        print(f"{label('fallback')}Extraction failed, using full encode")
+                        ui.row(
+                            "fallback", "Extraction failed, using full encode",
+                        )
                     else:
                         sample_id = sample_identity(sample_src)
                         # The frame the sample chains fit to (core.fit)
@@ -778,7 +795,11 @@ def process_videos(cfg, engine):
                             **frame_facts(picture_timing(sample_src)),
                         }
             elif existing_q is None:
-                print(f"{label('short')}≤{mini_min:.0f}s, full VMAF")
+                ui.row(
+                    "samples",
+                    f"none, the source is {mini_min:.0f}s or shorter:"
+                    f" each test is a full encode",
+                )
 
             sample_enc_dir = root_cache / "_sample_enc"
             sample_enc_dir.mkdir(parents=True, exist_ok=True)
@@ -821,11 +842,10 @@ def process_videos(cfg, engine):
                 return d
 
             min_kbps = MIN_BITRATE_KBPS.get(tier, 0)
-            floor_str = (
-                f" {DIM}{MIDDOT}{RESET} floor {BOLD}{min_kbps}kbps{RESET}"
-                if min_kbps else ""
-            )
-            print(f"{label('target')}VMAF {BOLD}{target:.1f}{RESET}{floor_str}")
+            ui.phase("GOAL")
+            ui.row("quality", f"VMAF {BOLD}{target:.1f}{RESET}")
+            if min_kbps:
+                ui.row("bitrate", f"floor {BOLD}{min_kbps}{RESET} kbps")
 
             # What this file measured before, under these settings only
             # (see file_calibration). Every per-file prior reads it. The
@@ -845,9 +865,10 @@ def process_videos(cfg, engine):
             if (min_kbps and dec_prior is not None
                     and abs(dec_prior - engine_decay)
                     >= 0.15 * engine_decay):
-                print(
-                    f"{label('calibr')}bitrate decay {BOLD}{dec_prior:.3f}{RESET}"
-                    f"/{engine.qname} {DIM}({dec_src}){RESET}"
+                ui.row(
+                    "calibr",
+                    f"bitrate decay {BOLD}{dec_prior:.3f}{RESET}"
+                    f"/{engine.qname} {DIM}({dec_src}){RESET}",
                 )
 
             if existing_q is not None:
@@ -883,10 +904,10 @@ def process_videos(cfg, engine):
                 )
                 if off is not None and abs(off) >= cfg["vmaf_tolerance"]:
                     sample_target = clamp(target + off, 0.0, 100.0)
-                    print(
-                        f"{label('calibr')}sample target"
-                        f" {BOLD}{sample_target:.2f}{RESET}"
-                        f" {DIM}(offset {off:+.2f} {off_src}){RESET}"
+                    ui.row(
+                        "calibr",
+                        f"sample target {BOLD}{sample_target:.2f}{RESET}"
+                        f" {DIM}(offset {off:+.2f} {off_src}){RESET}",
                     )
                 # Sample→full bitrate margin for the floor search — how much
                 # hotter the sampled scenes encode than the whole video.
@@ -914,10 +935,10 @@ def process_videos(cfg, engine):
                 if search_margin != cfg["bitrate_margin"]:
                     search_cfg = {**cfg, "bitrate_margin": search_margin}
                     if min_kbps and not even_sampling:
-                        print(
-                            f"{label('calibr')}sample margin"
-                            f" {BOLD}{search_margin:.2f}{RESET}"
-                            f" {DIM}(complexity spread){RESET}"
+                        ui.row(
+                            "calibr",
+                            f"sample margin {BOLD}{search_margin:.2f}{RESET}"
+                            f" {DIM}(complexity spread){RESET}",
                         )
 
                 # Sample→full ratio for the floor search, the only one it
@@ -937,9 +958,10 @@ def process_videos(cfg, engine):
                 )
                 if (min_kbps and rat_prior is not None and rat_src != "per-file"
                         and abs(rat_prior - 1.0 / search_margin) >= 0.01):
-                    print(
-                        f"{label('calibr')}bitrate ratio {BOLD}{rat_prior:.2f}{RESET}"
-                        f" {DIM}({rat_src}){RESET}"
+                    ui.row(
+                        "calibr",
+                        f"bitrate ratio {BOLD}{rat_prior:.2f}{RESET}"
+                        f" {DIM}({rat_src}){RESET}",
                     )
                 # The floor aims at the band's center only on a ratio with
                 # no cushion in it: the file's own, or an even cohort,
@@ -988,7 +1010,7 @@ def process_videos(cfg, engine):
             # The search returns nothing only when its first probe could
             # not be measured.
             if best_q is None:
-                print(f" {CROSS} Search stopped: the first probe has no VMAF")
+                ui.verdict(False, "Search stopped: the first probe has no VMAF")
                 _file_error = True
                 continue
 
@@ -1073,11 +1095,13 @@ def process_videos(cfg, engine):
                     f" VMAF {BOLD}{sv:.2f}{RESET}"
                     if isinstance(sv, (int, float)) else ""
                 )
-                print(
-                    f" {CHECK} Recommended {engine.qname}"
-                    f" {BOLD}{grid.fmt(best_q)}{RESET}{vmaf_str}"
+                ui.phase("RESULT", color=GREEN)
+                ui.verdict(
+                    True,
+                    f"Recommended {engine.qname}"
+                    f" {BOLD}{grid.fmt(best_q)}{RESET}{vmaf_str}",
                 )
-                print("   Run without --dry-run to encode")
+                ui.note("Run without --dry-run to encode")
                 continue
 
             # The full-file search's probes ARE full encodes: what it
@@ -1085,16 +1109,16 @@ def process_videos(cfg, engine):
             full_search = not sample_src and existing_q is None
             full_probes = search_state if full_search else {}
 
-            def size_kbps_suffix(path, kbps):
-                """Trailing 'size  video-kbps' field for a full-encode result
-                line, mirroring the sample probe lines (file size then
-                video-only bitrate). The size is the muxed output on disk
-                (audio/subs included); the kbps stays video-only for floor
-                parity, so the two can legitimately differ."""
-                parts = [fmt_size(path.stat().st_size)]
-                if kbps:
-                    parts.append(f"{kbps}kbps")
-                return f"  {DIM}{' '.join(parts)}{RESET}"
+            def full_row(q, vm, kbps):
+                """A measured full encode's row of the probe table, under
+                the sample probes' columns. The size is the muxed output
+                on disk (audio/subs included); the kbps stays video-only
+                for floor parity, so the two can legitimately differ."""
+                ui.probe_row(
+                    grid.fmt(q), vm, dst_path(q).stat().st_size, kbps,
+                    color=vmaf_pass_color(
+                        vm["mean"], target, cfg["vmaf_tolerance"]),
+                )
 
             # Bitrate of the best_q encode: read once, by the verify below
             # or already by the full-file search, and reused by the
@@ -1103,17 +1127,15 @@ def process_videos(cfg, engine):
 
             # Final full encode at the candidate quantizer + VMAF verify
             if sample_src or existing_q is not None:
+                ui.phase("ENCODE")
                 full_encode(best_q)
-                print(f"{label('verify')}Full VMAF...")
+                ui.phase("VERIFY", "on the full video")
+                ui.probe_status(grid.fmt(best_q), "measuring VMAF...")
                 t0 = time.time()
                 best_vmaf = measure(filepath, dst_path(best_q), best_q)
                 t_vmaf += time.time() - t0
                 actual_kbps_now = video_kbps(dst_path(best_q), meta["duration"])
-                print(
-                    f"{'':>{LABEL_W + 1}}"
-                    f"{fmt_vmaf(best_vmaf, target, cfg['vmaf_tolerance'])}"
-                    f"{size_kbps_suffix(dst_path(best_q), actual_kbps_now)}"
-                )
+                full_row(best_q, best_vmaf, actual_kbps_now)
 
             # Persist the verify's measurements BEFORE the refine loop, so
             # a resumed or repeated run of this file starts from them. The
@@ -1185,9 +1207,9 @@ def process_videos(cfg, engine):
                     pair_row.update(kbps=actual_kbps_now, ratio=ratio)
                     if RATIO_MIN <= ratio <= RATIO_MAX:
                         new["ratio"] = ratio
-                        print(
-                            f"{label('calibr')}sample {sample_kbps}kbps ->"
-                            f" video {actual_kbps_now}kbps (ratio {ratio:.2f})"
+                        ui.note(
+                            f"sample {sample_kbps} → video"
+                            f" {actual_kbps_now} kbps (ratio {ratio:.2f})"
                         )
                 if ("vmaf_offset" not in cal_now and best_vmaf
                         and isinstance(sample_vmaf, (int, float))
@@ -1275,6 +1297,9 @@ def process_videos(cfg, engine):
                     "vmaf": best_vmaf, "kbps": actual_kbps_now,
                 }
 
+            # A table of probes again: each step's full encode draws
+            # its bar where the step's row will be.
+            ui.phase("REFINE", probes=True)
             for _ in range(4):
                 if not (best_vmaf
                         and math.isfinite(best_vmaf.get("mean", float("nan")))):
@@ -1299,10 +1324,10 @@ def process_videos(cfg, engine):
                         # point_ok below waives the same sliver so final
                         # selection keeps this point.
                         if not deficits:
-                            print(
-                                f"{label('refine')}{cur_kbps}kbps is within"
+                            ui.line(
+                                f"{cur_kbps} kbps is within"
                                 f" {ENDGAME_SNAP_GAIN:.0%} of the"
-                                f" {min_kbps}kbps floor — accepting"
+                                f" {min_kbps} kbps floor, accepting"
                             )
                     else:
                         # Aim at the CENTER of the bitrate band [floor,
@@ -1337,8 +1362,8 @@ def process_videos(cfg, engine):
                 if deficits:
                     if best_q <= min_q:
                         short_names = ", ".join(n for n, _ in deficits)
-                        print(
-                            f"{label('refine')}at min {engine.qname}"
+                        ui.line(
+                            f"at min {engine.qname}"
                             f" {BOLD}{grid.fmt(min_q)}{RESET},"
                             f" accepting ({short_names} short)"
                         )
@@ -1403,10 +1428,10 @@ def process_videos(cfg, engine):
                     # refine would spend the encode the search just saved.
                     if ((try_q - best_q) * decay_b
                             < -math.log1p(-ENDGAME_SNAP_GAIN)):
-                        print(
-                            f"{label('refine')}{engine.qname}"
+                        ui.line(
+                            f"{engine.qname}"
                             f" {grid.fmt(try_q)} would trim under"
-                            f" {ENDGAME_SNAP_GAIN:.0%} bitrate — keeping"
+                            f" {ENDGAME_SNAP_GAIN:.0%} bitrate, keeping"
                             f" {engine.qname} {BOLD}{grid.fmt(best_q)}{RESET}"
                         )
                         break
@@ -1415,12 +1440,13 @@ def process_videos(cfg, engine):
                 if try_q == best_q or try_q in full_points:
                     break
 
-                print(
-                    f"{label('refine')}{desc} -> {engine.qname}"
+                ui.line(
+                    f"{desc} → {engine.qname}"
                     f" {BOLD}{grid.fmt(try_q)}{RESET}"
                     f" {DIM}(jump {grid.fmt_delta(try_q - best_q)}){RESET}"
                 )
                 full_encode(try_q)
+                ui.probe_status(grid.fmt(try_q), "measuring VMAF...")
                 t0 = time.time()
                 adj = measure(filepath, dst_path(try_q), try_q)
                 t_vmaf += time.time() - t0
@@ -1430,11 +1456,7 @@ def process_videos(cfg, engine):
                 adj_kbps = full_probes.get("kbps", {}).get(try_q)
                 if adj_kbps is None:
                     adj_kbps = video_kbps(dst_path(try_q), meta["duration"])
-                print(
-                    f"{'':>{LABEL_W + 1}}"
-                    f"{fmt_vmaf(adj, target, cfg['vmaf_tolerance'])}"
-                    f"{size_kbps_suffix(dst_path(try_q), adj_kbps)}"
-                )
+                full_row(try_q, adj, adj_kbps)
                 full_points[try_q] = {"vmaf": adj, "kbps": adj_kbps}
                 best_q, best_vmaf = try_q, adj
 
@@ -1500,7 +1522,7 @@ def process_videos(cfg, engine):
 
             final = dst_path(best_q)
             if not final.exists():
-                print(f" {CROSS} Final encode missing")
+                ui.verdict(False, "Final encode missing")
                 _file_error = True
                 continue
 
@@ -1557,15 +1579,16 @@ def process_videos(cfg, engine):
 
             if larger:
                 stats["deleted"] += 1
-                print(
-                    f" {CROSS} Larger than the source"
+                ui.phase("RESULT", color=RED)
+                ui.verdict(
+                    False,
+                    f"Larger than the source"
                     f" ({BOLD}{fmt_size(out_sz)}{RESET} vs"
                     f" {BOLD}{fmt_size(in_sz)}{RESET}), deleted;"
-                    f" the source is kept"
+                    f" the source is kept",
                 )
                 continue
 
-            saved = (1.0 - out_sz / in_sz) * 100
             # This encode's video bitrate was already read: by the refine
             # loop for a point it measured, otherwise by the verify or the
             # full-file search (the only point outside full_points is the
@@ -1575,26 +1598,18 @@ def process_videos(cfg, engine):
                 else actual_kbps_now,
                 out_sz, meta["duration"],
             )
-            # Output bitrate rides the result line next to VMAF (where the
-            # eye looks for "how did this encode turn out"); the size line
-            # below stays size + saved%.
-            kbps_final = (
-                f"  {DIM}{MIDDOT}{RESET}  {BOLD}{out_kbps}kbps{RESET}"
-                if out_kbps else ""
+            ui.phase("RESULT", color=GREEN)
+            ui.size_rows(in_sz, out_sz)
+            ui.row("quality", ui.quality_text(
+                best_vmaf, target, cfg["vmaf_tolerance"]))
+            if out_kbps:
+                ui.row("bitrate", ui.bitrate_text(out_kbps, min_kbps))
+            ui.row(
+                "setting",
+                f"{engine.qname} {BOLD}{grid.fmt(best_q)}{RESET}"
+                f"   {DIM}encode {fmt_time(t_enc)} {MIDDOT}"
+                f" VMAF {fmt_time(t_vmaf)}{RESET}",
             )
-            in_str = fmt_size(in_sz)
-            out_str = fmt_size(out_sz)
-            print(SEP)
-            print(
-                f" {CHECK} {engine.qname} {BOLD}{grid.fmt(best_q)}{RESET}"
-                f"  {fmt_vmaf(best_vmaf, target, cfg['vmaf_tolerance'])}"
-                f"{kbps_final}"
-            )
-            print(
-                f" {CHECK} {in_str} -> {BOLD}{out_str}{RESET}"
-                f" saved {GREEN}{BOLD}{saved:.1f}%{RESET}"
-            )
-            print(f"   {DIM}Enc {fmt_time(t_enc)} {MIDDOT} VMAF {fmt_time(t_vmaf)}{RESET}")
 
             stats["proc"] += 1
             if math.isfinite(best_vmaf["mean"]):
@@ -1608,7 +1623,7 @@ def process_videos(cfg, engine):
             raise
         except Exception as e:
             _file_error = True
-            print(f" {CROSS} {e}")
+            ui.verdict(False, f"{e}")
         finally:
             cleanup_temp()
             # A failed file is counted and keeps its samples for the
@@ -1625,29 +1640,24 @@ def process_videos(cfg, engine):
                         except OSError:
                             pass
 
-    print(SEP)
+    ui.batch_head("BATCH DONE")
     if stats["proc"] > 0:
-        pct = stats["saved"] / stats["orig"] * 100 if stats["orig"] else 0
-        print(f"{CHECK} Processed: {BOLD}{stats['proc']}{RESET}")
+        ui.size_rows(stats["orig"], stats["orig"] - stats["saved"])
+        ui.row("files", f"{BOLD}{stats['proc']}{RESET}")
         # Forced runs measure no VMAF; an average over zero scores would
         # print a bogus 0.00.
         if stats["vmaf_n"]:
             avg = stats["vmaf_sum"] / stats["vmaf_n"]
-            print(f"{CHECK} Avg VMAF: {BOLD}{avg:.2f}{RESET}")
-        print(
-            f"{CHECK} Saved: {GREEN}{BOLD}{stats['saved'] / 1e9:.2f}GB{RESET}"
-            f" ({GREEN}{BOLD}{pct:.1f}%{RESET})"
-        )
-        print(f"{CHECK} Time: {BOLD}{fmt_time(time.time() - t_start)}{RESET}")
+            ui.row("quality", f"avg VMAF {BOLD}{avg:.2f}{RESET}")
+        ui.row("time", f"{BOLD}{fmt_time(time.time() - t_start)}{RESET}")
     else:
-        print(f"{CHECK} No files processed")
+        ui.row("files", "none processed")
     if stats["deleted"]:
-        print(
-            f"{ORANGE} Larger than the source: {BOLD}{stats['deleted']}{RESET}"
-            f"{ORANGE} (deleted, sources kept){RESET}"
+        ui.row(
+            "larger",
+            f"{ORANGE}{BOLD}{stats['deleted']}{RESET}"
+            f"{ORANGE} deleted, sources kept{RESET}",
         )
     if stats["failed"]:
-        print(f"{CROSS} Failed: {BOLD}{stats['failed']}{RESET}")
-
-    print(f"{SEP}\n{CHECK} Done")
+        ui.row("failed", f"{RED}{BOLD}{stats['failed']}{RESET}")
     return 1 if stats["failed"] else 0

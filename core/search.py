@@ -21,7 +21,8 @@ from .constants import (
     MIN_BITRATE_KBPS, VMAF_OVERSHOOT, VMAF_SLOPE_MAX, VMAF_SLOPE_MIN,
 )
 from .probe import res_tier
-from .ui import BOLD, DIM, RESET, fmt_size, label
+from . import ui
+from .ui import BOLD, DIM, GREEN, RESET
 from .util import clamp
 
 
@@ -113,6 +114,7 @@ def search(source, meta, target, enc_func, cfg, engine,
     # entry must never count as a measurement.
     slope_measured = False
     enc_time = vmaf_time = 0.0
+    table_open = False  # the probe table's headings are printed
     tested = {}
     tested_paths = {}
     # Probes whose VMAF measurement was asked for and failed. A skipped
@@ -137,11 +139,12 @@ def search(source, meta, target, enc_func, cfg, engine,
     else:
         src_duration = meta.get("duration") or 0.0
     if src_duration <= 0:
-        print(
-            f"{label('bitrate')}{DIM}{'sample' if tag else 'source'}"
+        ui.row(
+            "bitrate",
+            f"{DIM}{'sample' if tag else 'source'}"
             f" duration unknown{f' ({why})' if why else ''}: no bitrate"
             f" readout{' or floor check' if min_kbps else ''} in this"
-            f" search{RESET}"
+            f" search{RESET}",
         )
 
     floor_cap = max_q
@@ -334,14 +337,25 @@ def search(source, meta, target, enc_func, cfg, engine,
             slope_measured = True
 
     def test(q, measure=True):
-        nonlocal enc_time, vmaf_time, floor_cap
+        nonlocal enc_time, vmaf_time, floor_cap, table_open
         q = grid.quantize(clamp(q, min_q, max_q))
+
+        # The table opens ahead of the first encode, so that encode's
+        # bar already stands under the headings.
+        if not table_open:
+            ui.phase(
+                "SEARCH", "on the samples" if tag else "with full encodes",
+                probes=True,
+            )
+            ui.probe_head(engine.qname)
+            table_open = True
 
         t0 = time.time()
         dst = enc_func(q)
         enc_time += time.time() - t0
 
         if measure:
+            ui.probe_status(grid.fmt(q), "measuring VMAF...")
             t0 = time.time()
             vm = measure_fn(source, dst, q)
             vmaf_time += time.time() - t0
@@ -356,16 +370,7 @@ def search(source, meta, target, enc_func, cfg, engine,
         kbps = None
         if src_duration > 1:
             kbps = measured_kbps(dst, src_duration, tag)
-        kbps_str = f" {kbps}kbps" if kbps else ""
-        vmaf_field = (
-            f"  VMAF {BOLD}{vm['mean']:.2f}{RESET}  P5 {BOLD}{vm['p5']:.2f}{RESET}"
-            if math.isfinite(vm["mean"])
-            else f"  {DIM}VMAF skipped{RESET}"
-        )
-        print(
-            f"{label('search')}{engine.qname} {BOLD}{grid.fmt(q)}{RESET}"
-            f"{vmaf_field}  {DIM}{fmt_size(size)}{kbps_str}{RESET}"
-        )
+        ui.probe_row(grid.fmt(q), vm, size, kbps, skipped=not measure)
 
         if kbps:
             bitrate_points[q] = kbps
@@ -376,12 +381,13 @@ def search(source, meta, target, enc_func, cfg, engine,
             if kbps < ef:
                 floor_cap = min(floor_cap, grid.quantize(q - grid.step))
                 if not meets_floor(kbps):
-                    print(
-                        f"{label('bitrate')}{kbps}kbps"
-                        f" {'sample' if tag else 'video'} at"
-                        f" {engine.qname} {grid.fmt(q)} below {min_kbps}kbps"
-                        f" floor (threshold {int(ef)}kbps), capping at"
-                        f" {engine.qname} {BOLD}{grid.fmt(floor_cap)}{RESET}"
+                    ui.row(
+                        "bitrate",
+                        f"{kbps} kbps {'sample' if tag else 'video'} at"
+                        f" {engine.qname} {grid.fmt(q)} is below the"
+                        f" {min_kbps} kbps floor (threshold {int(ef)} kbps),"
+                        f" capping at {engine.qname}"
+                        f" {BOLD}{grid.fmt(floor_cap)}{RESET}",
                     )
 
         return q, vm
@@ -399,19 +405,21 @@ def search(source, meta, target, enc_func, cfg, engine,
     user_seed = engine.seed_override(cfg)
     if user_seed is not None:
         seed_q = grid.quantize(clamp(user_seed, min_q, max_q))
-        print(
-            f"{label('seed')}{engine.qname}"
-            f" {BOLD}{grid.fmt(seed_q)}{RESET} {DIM}(user){RESET}"
+        ui.row(
+            "start",
+            f"{engine.qname} {BOLD}{grid.fmt(seed_q)}{RESET}"
+            f" {DIM}(your seed){RESET}",
         )
     else:
         seed_q = grid.quantize(initial_cq_seed(
             src_kbps_hint, min_kbps, min_q, max_q
         ))
         if seed_q != 30:
-            print(
-                f"{label('seed')}{engine.qname}"
-                f" {BOLD}{grid.fmt(seed_q)}{RESET}"
-                f" {DIM}(source {src_kbps_hint or '?'}kbps vs floor {min_kbps or '-'}kbps){RESET}"
+            against = "against the floor" if min_kbps else "and no floor"
+            ui.row(
+                "start",
+                f"{engine.qname} {BOLD}{grid.fmt(seed_q)}{RESET}"
+                f" {DIM}(source {src_kbps_hint or '?'} kbps {against}){RESET}",
             )
 
     q, vm = test(seed_q)
@@ -440,9 +448,9 @@ def search(source, meta, target, enc_func, cfg, engine,
         and bitrate_points[q] < eff_floor() * FLOOR_BOUND_KBPS_RATIO
     )
     if floor_bound:
-        print(
-            f"{label('mode')}floor-bound "
-            f"{DIM}(skipping VMAF on intermediate probes){RESET}"
+        ui.row(
+            "mode",
+            f"floor-bound {DIM}(skipping VMAF on intermediate probes){RESET}",
         )
 
     # Proactive bitrate jump: a seed that passes VMAF but misses the floor
@@ -473,9 +481,10 @@ def search(source, meta, target, enc_func, cfg, engine,
             # points the model already accepted.
             if ((q >= effective_max or in_bitrate_band(q)) and current_kbps
                     and meets_floor(current_kbps)):
-                print(
-                    f"{label('accept')}bitrate floor met at"
-                    f" {engine.qname} {BOLD}{grid.fmt(q)}{RESET}"
+                ui.row(
+                    "accept",
+                    f"bitrate floor met at"
+                    f" {engine.qname} {BOLD}{grid.fmt(q)}{RESET}",
                 )
                 break
 
@@ -540,16 +549,16 @@ def search(source, meta, target, enc_func, cfg, engine,
                 if q < effective_max:
                     held_by = (
                         f"is within {BITRATE_BAND - 1:.0%} of the"
-                        f" {min_kbps}kbps floor"
+                        f" {min_kbps} kbps floor"
                     )
                 elif min_kbps and bitrate_bound < max_q:
                     held_by = "is at bitrate ceiling"
                 else:
                     held_by = f"is the highest {engine.qname} allowed"
-                print(
-                    f"{label('accept')}VMAF passes and"
-                    f" {engine.qname} {BOLD}{grid.fmt(q)}{RESET}"
-                    f" {held_by}"
+                ui.row(
+                    "accept",
+                    f"VMAF passes and {engine.qname}"
+                    f" {BOLD}{grid.fmt(q)}{RESET} {held_by}",
                 )
                 break
 
@@ -586,10 +595,11 @@ def search(source, meta, target, enc_func, cfg, engine,
             # loop's own stepping walks back to the interior.
             if (tag is not None and slope_measured and next_q == min_q
                     and next_q not in tested and vm["mean"] < target - tol):
-                print(
-                    f"{label('accept')}{engine.qname}"
-                    f" {BOLD}{grid.fmt(min_q)}{RESET} is max quality and VMAF"
-                    f" still short — selecting it without a sample probe"
+                ui.row(
+                    "accept",
+                    f"{engine.qname} {BOLD}{grid.fmt(min_q)}{RESET} is max"
+                    f" quality and VMAF still short, selecting it without"
+                    f" a sample probe",
                 )
                 tested[next_q] = {"mean": float("nan"), "p5": float("nan")}
                 q, vm = next_q, tested[next_q]
@@ -605,11 +615,11 @@ def search(source, meta, target, enc_func, cfg, engine,
                     and q in bitrate_points):
                 snap_decay = local_decay(eff_floor()) or default_decay
                 if (next_q - q) * snap_decay < -math.log1p(-ENDGAME_SNAP_GAIN):
-                    print(
-                        f"{label('accept')}{engine.qname}"
-                        f" {grid.fmt(next_q)} would trim under"
-                        f" {ENDGAME_SNAP_GAIN:.0%} bitrate — keeping"
-                        f" {engine.qname} {BOLD}{grid.fmt(q)}{RESET}"
+                    ui.row(
+                        "accept",
+                        f"{engine.qname} {grid.fmt(next_q)} would trim"
+                        f" under {ENDGAME_SNAP_GAIN:.0%} bitrate, keeping"
+                        f" {engine.qname} {BOLD}{grid.fmt(q)}{RESET}",
                     )
                     break
 
@@ -665,6 +675,19 @@ def search(source, meta, target, enc_func, cfg, engine,
         t0 = time.time()
         tested[best] = measure_fn(source, tested_paths[best], best)
         vmaf_time += time.time() - t0
+
+    # The pick closes the table. A row cannot be marked when it prints,
+    # because the pick is known only here and can be any row above. Its
+    # VMAF rides along: a floor-bound pick was measured just now, and no
+    # row shows that score.
+    if best is not None:
+        picked = tested[best].get("mean", float("nan"))
+        ui.line(
+            f"{GREEN}✓ picked{RESET} {engine.qname}"
+            f" {BOLD}{grid.fmt(best)}{RESET}"
+            + (f" {DIM}VMAF {picked:.2f}{RESET}"
+               if math.isfinite(picked) else "")
+        )
 
     # The fits for the caller's calibration, where its refine loop reads
     # them. Decay is read at the point nearest the floor, the regime
