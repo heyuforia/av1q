@@ -287,9 +287,10 @@ def decay_prior(per_file_cal, global_cal, default=DEFAULT_BITRATE_DECAY):
 
 
 def vmaf_slope_prior(per_file_cal):
-    """The VMAF slope this file's last search measured under these
-    settings (per_file_cal from file_calibration), for a refine loop that
-    runs without a search this time (a resumed file), or None.
+    """The VMAF slope a search of this file last measured under these
+    settings (per_file_cal from file_calibration), or None. It is for a
+    refine loop whose own pass measured none: a resumed file, which runs
+    no search, and a search that ended without a slope.
 
     Per file only, never a cohort average: how fast VMAF falls per
     quantizer step is a property of this source's content.

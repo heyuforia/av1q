@@ -1115,9 +1115,7 @@ def process_videos(cfg, engine):
             # Persist the verify's measurements BEFORE the refine loop, so
             # a resumed or repeated run of this file starts from them. The
             # block extends file_cal, which holds the search's fits since
-            # the search ended. A resumed file runs no search, so refine
-            # starts from the slope the file's own search stored.
-            stored_slope = None if search_state else vmaf_slope_prior(file_cal)
+            # the search ended.
             cal_now = dict(file_cal or {})
             # The pair's halves the block did not hold yet. Only these
             # reach the cohort, so each file counts once per settings in
@@ -1244,15 +1242,21 @@ def process_videos(cfg, engine):
             # arrives here too low (e.g. a sample search whose offset
             # under-corrected) ships an oversized file. Each move is a
             # slope-sized jump, not a step-by-1, so it converges in 1-2
-            # encodes. Both models start from what this file measured
-            # (the search's fits, or on a resume the stored slope and
-            # the per-file or cohort decay), and fall back to the cold
-            # start only when nothing was. The clamps are the shared
-            # sanity ranges: the decay's is engine-neutral, since each
-            # engine's curve sits in a different place inside it.
+            # encodes. Both models start from what this file measured,
+            # and fall back to the cold start only when nothing was.
+            # The slope is this pass's search's, else the block's. A
+            # resume runs no search, and a search can end without a
+            # slope (on one probe, or floor-bound), so both read the
+            # one an earlier search stored under these settings, and a
+            # pass starts as its own resume would. The decay is the
+            # search's, which is its prior when it measured none, and
+            # on a resume that same per-file or cohort prior. The
+            # clamps are the shared sanity ranges: the decay's is
+            # engine-neutral, since each engine's curve sits in a
+            # different place inside it.
             slope_v = clamp(
                 (search_state.get("vmaf_slope") if search_state else None)
-                or stored_slope or DEFAULT_VMAF_SLOPE,
+                or vmaf_slope_prior(file_cal) or DEFAULT_VMAF_SLOPE,
                 VMAF_SLOPE_MIN, VMAF_SLOPE_MAX,
             )
             decay_b = clamp(
