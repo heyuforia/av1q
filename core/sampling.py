@@ -8,6 +8,9 @@ import os
 import time
 
 from .analyze import span_complexity, window_of
+from .color import (
+    ffmpeg_color_args, full_range, rgb_coded, to_format, yuv_filter,
+)
 from .constants import (
     COMPLEXITY_WINDOW, MIN_SCENE_DURATION, MINI_SAMPLE_COUNT,
     MINI_SAMPLE_DURATION, MINI_SAMPLE_MIN_RATIO, SAMPLE_COUNT_MAX,
@@ -593,6 +596,12 @@ def clean_sample_source(concat, meta, cfg):
     comes first, and a stream copy does not keep a rotation on every
     ffmpeg build. Left to itself, x264 would get the clips of another
     size stretched to the first one's.
+
+    The clean sample holds the color the engine's flags state
+    (color.fed_color), as the full feed's picture does: an RGB concat
+    is converted here (color.yuv_filter), at 10 bits like that feed,
+    and the step to the pass's pixel format is stated in the chain for
+    a full-range picture (color.to_format).
     """
     clean = concat.with_name(concat.stem + "_clean.mkv")
     if clean.exists() and clean.stat().st_size > 0:
@@ -603,35 +612,34 @@ def clean_sample_source(concat, meta, cfg):
     _temp_files.add(tmp)
     pix = (
         "yuv420p10le"
-        if meta["hdr"] or high_bit_depth(meta["pix_fmt"])
+        if (meta["hdr"] or high_bit_depth(meta["pix_fmt"])
+            or rgb_coded(meta["pix_fmt"]))
         else "yuv420p"
     )
+    # The color tags: the VMAF reference chain tonemaps HDR off the
+    # file's own (measure_vmaf fills in only those the source itself
+    # lacks), so they must survive the lossless re-encode.
     out_args = [
         "-fps_mode", "cfr",
         "-c:v", "libx264", "-preset", "veryfast", "-qp", "0",
-        "-pix_fmt", pix,
+        "-pix_fmt", pix, *ffmpeg_color_args(meta),
     ]
-    # The VMAF reference chain tonemaps HDR off the file's own color
-    # tags (measure_vmaf fills in only those the source itself lacks),
-    # so they must survive the lossless re-encode.
-    if meta.get("cp") and meta.get("ct"):
-        out_args += ["-color_primaries", meta["cp"], "-color_trc", meta["ct"]]
-        if meta.get("cs"):
-            out_args += ["-colorspace", meta["cs"]]
-    if meta.get("cr"):
-        out_args += ["-color_range", meta["cr"]]
 
     try:
         # A concat that decodes no frame fails the pass at this read,
         # as it would at the encode.
         frame = frame_facts(picture_timing(concat))
-        fit = fit_filter(frame)
+        vf = [fit_filter(frame)] if fit_filter(frame) else []
+        if yuv_filter({**meta, **frame}):
+            vf.append(yuv_filter({**meta, **frame}))
+        if full_range(meta):
+            vf.append(to_format(meta, pix))
         # -nostdin, as for the clip cut: a 'q' would leave a clean
         # sample of the first clips only, kept as the search source.
         run_cmd([
             ffmpeg_exe(), "-y", "-hide_banner", "-v", "error", "-nostdin",
             *fit_input(frame), "-i", str(concat), "-map", "0:v:0",
-            *(["-vf", fit] if fit else []),
+            *(["-vf", ",".join(vf)] if vf else []),
             *out_args, str(tmp),
         ])
         if not tmp.exists() or tmp.stat().st_size == 0:

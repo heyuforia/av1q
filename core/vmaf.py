@@ -6,6 +6,7 @@ import math
 import subprocess
 import time
 
+from .color import to_format, yuv_filter
 from .constants import VMAF_HFR_MIN_FPS
 from .fit import fit_filter, fit_input
 from .probe import (
@@ -130,7 +131,10 @@ def measure_vmaf(ref, dist, meta, subsample, threads, cache_dir):
 
     Both pictures reach the model as 8-bit 4:2:0. The v1 models read
     color as well as brightness, so the reference must be prepared by
-    the encoder feed's own steps in all three planes.
+    the encoder feed's own steps in all three planes: an RGB reference
+    is converted as the feed converts it (color.yuv_filter), and the
+    8-bit step keeps the range of a full-range picture on both sides
+    (color.to_format).
     """
     index_pair = meta.get("vmaf_pair") == "index"
     fps = None if index_pair else get_fps(dist)
@@ -145,6 +149,8 @@ def measure_vmaf(ref, dist, meta, subsample, threads, cache_dir):
         # new libvmaf that writes its log over the old one's, so the
         # score would cover only the frames after the last size change.
         f = [fit_filter(meta)] if is_ref and fit_filter(meta) else []
+        if is_ref and yuv_filter(meta):
+            f.append(yuv_filter(meta))
         if index_pair:
             # Identical re-stamp on both chains -> framesync pairs 1:1
             # by index. The rate constant is arbitrary (VMAF scores
@@ -187,7 +193,10 @@ def measure_vmaf(ref, dist, meta, subsample, threads, cache_dir):
                 "tonemap=hable:desat=0",
                 "zscale=t=bt709:m=bt709:r=tv",
             ]
-        f.append("format=yuv420p")
+            # The tonemap made limited range, whatever came in.
+            f.append("format=yuv420p")
+        else:
+            f.append(to_format(meta, "yuv420p"))
         return ",".join(f)
 
     pf_ref = build_chain(is_ref=True)

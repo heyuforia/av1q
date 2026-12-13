@@ -12,6 +12,7 @@ import re
 import subprocess
 
 from .. import chunks, segments
+from ..color import fed_color, full_range, to_format, yuv_filter
 from ..crop import crop_token
 from ..fit import fit_filter, fit_input
 from ..probe import content_light_str, is_vfr, svt_mastering_display
@@ -141,19 +142,22 @@ SVT_TRANSFER = {
     "bt2020-12": "bt2020-12", "smpte2084": "smpte2084",
     "smpte428": "smpte428", "arib-std-b67": "hlg",
 }
+# No identity: the encoder takes that matrix at 4:4:4 only, the feed is
+# 4:2:0, and no feed holds RGB planes (color.fed_color).
 SVT_MATRIX = {
-    "identity": "identity", "gbr": "identity", "bt709": "bt709",
-    "fcc": "fcc", "bt470bg": "bt470bg", "smpte170m": "bt601",
-    "smpte240m": "smpte240", "ycgco": "ycgco", "bt2020nc": "bt2020-ncl",
-    "bt2020c": "bt2020-cl", "smpte2085": "smpte2085",
-    "chroma-derived-nc": "chroma-ncl", "chroma-derived-c": "chroma-cl",
-    "ictcp": "ictcp",
+    "bt709": "bt709", "fcc": "fcc", "bt470bg": "bt470bg",
+    "smpte170m": "bt601", "smpte240m": "smpte240", "ycgco": "ycgco",
+    "bt2020nc": "bt2020-ncl", "bt2020c": "bt2020-cl",
+    "smpte2085": "smpte2085", "chroma-derived-nc": "chroma-ncl",
+    "chroma-derived-c": "chroma-cl", "ictcp": "ictcp",
 }
 SVT_RANGE = {"tv": "studio", "limited": "studio", "pc": "full", "full": "full"}
 
 
 def build_color_args(meta):
-    """Encoder color flags from probed metadata.
+    """Encoder color flags: the color of the picture the feed holds
+    (color.fed_color), which is the source's own for all but an
+    RGB-coded source.
 
     Y4M carries no color information, so everything av1q passed through
     ffmpeg's -color_* options must be re-stated as encoder flags here —
@@ -164,10 +168,11 @@ def build_color_args(meta):
     these flags (enc_signature parity).
     """
     args = []
-    cp = SVT_PRIMARIES.get(meta.get("cp", ""))
-    ct = SVT_TRANSFER.get(meta.get("ct", ""))
-    cs = SVT_MATRIX.get(meta.get("cs", ""))
-    cr = SVT_RANGE.get(meta.get("cr", ""))
+    cp, ct, cs, cr = fed_color(meta)
+    cp = SVT_PRIMARIES.get(cp)
+    ct = SVT_TRANSFER.get(ct)
+    cs = SVT_MATRIX.get(cs)
+    cr = SVT_RANGE.get(cr)
     if cp:
         args += ["--color-primaries", cp]
     if ct:
@@ -228,6 +233,10 @@ def _slot(meta, t_us):
     return math.floor(x) + 1
 
 
+# The feed's pixel format: the encoder takes 10-bit 4:2:0 only.
+_FEED_FORMAT = "yuv420p10le"
+
+
 def _feed_cmd(source, meta, piece, full):
     """ffmpeg's Y4M feed of `source`: the whole search source for a
     sample probe (full False), else the whole picture (piece None) or
@@ -264,6 +273,12 @@ def _feed_cmd(source, meta, piece, full):
     header: a piece that starts inside a stretch of another size would
     otherwise write its header, and so its whole IVF, at that size.
 
+    The picture holds the color build_color_args states: an RGB picture
+    is converted right after the fit (color.yuv_filter), and the step
+    to the encoder's pixel format is stated in the chain for a
+    full-range picture, since -pix_fmt's own conversion can lose the
+    range (color.to_format).
+
     -nostdin: a piece is trusted on exit 0, and ffmpeg's interactive
     'q' would end the feed early at exit 0.
     """
@@ -273,6 +288,8 @@ def _feed_cmd(source, meta, piece, full):
         cmd += ["-ss", segments.us_ts(piece.seek)]
     cmd += [*fit_input(meta), "-i", str(source), "-map", "0:v:0"]
     vf = [fit_filter(meta)] if fit_filter(meta) else []
+    if yuv_filter(meta):
+        vf.append(yuv_filter(meta))
     if meta.get("crop"):
         vf.append(f"crop={meta['crop']}")
     if sharpen_filter(meta):
@@ -289,6 +306,8 @@ def _feed_cmd(source, meta, piece, full):
             bounds.append(f"end_pts={_slot(meta, piece.end)}")
         if bounds:
             vf.append("trim=" + ":".join(bounds))
+    if full_range(meta):
+        vf.append(to_format(meta, _FEED_FORMAT))
     if vf:
         cmd += ["-vf", ",".join(vf)]
     if piece is not None:
@@ -299,7 +318,7 @@ def _feed_cmd(source, meta, piece, full):
         # which can diverge from the reference's fps filter at the same
         # rate and reintroduce the drift.
         cmd += ["-fps_mode", "passthrough"]
-    return cmd + ["-pix_fmt", "yuv420p10le", "-strict", "-1",
+    return cmd + ["-pix_fmt", _FEED_FORMAT, "-strict", "-1",
                   "-f", "yuv4mpegpipe", "-"]
 
 

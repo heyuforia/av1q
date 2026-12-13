@@ -10,6 +10,7 @@ import subprocess
 import threading
 
 from .. import chunks, segments
+from ..color import ffmpeg_color_args, full_range, to_format, yuv_filter
 from ..constants import FALLBACK_MAXRATE, MAXRATE_FACTOR
 from ..crop import crop_token
 from ..fit import fit_filter, fit_input
@@ -59,15 +60,13 @@ def _video_args(meta, cq, cfg, trim=None):
     """The encode's output options for the picture at `cq`: map, filters
     (the fit first, whose input options the caller adds with fit_input,
     then trim, crop and any sharpening), pixel format and the encoder's
-    settings. trim is a trim filter keeping one piece's span, or None."""
-    color_args = []
-    if meta["cp"] and meta["ct"]:
-        color_args += ["-color_primaries", meta["cp"], "-color_trc", meta["ct"]]
-        if meta["cs"]:
-            color_args += ["-colorspace", meta["cs"]]
-    if meta["cr"]:
-        color_args += ["-color_range", meta["cr"]]
+    settings. trim is a trim filter keeping one piece's span, or None.
 
+    The picture holds the color the options state (color.fed_color): an
+    RGB picture is converted right after the fit (color.yuv_filter),
+    and the step to the encoder's pixel format is stated in the chain
+    for a full-range picture, since -pix_fmt's own conversion can lose
+    the range (color.to_format)."""
     # Capped CRF (see MAXRATE_FACTOR). Setting any cap also switches
     # SVT's recode loop on for key and alt-ref frames at every preset.
     bitrate = meta.get("bitrate") or FALLBACK_MAXRATE[res_tier(meta["w"], meta["h"])]
@@ -116,12 +115,16 @@ def _video_args(meta, cq, cfg, trim=None):
     # the first frame an encode decodes, so a piece that starts inside
     # a stretch of another size would come out at that size.
     vf = [fit_filter(meta)] if fit_filter(meta) else []
+    if yuv_filter(meta):
+        vf.append(yuv_filter(meta))
     if trim:
         vf.append(trim)
     if meta.get("crop"):
         vf.append(f"crop={meta['crop']}")
     if sharpen_filter(meta):
         vf.append(sharpen_filter(meta))
+    if full_range(meta):
+        vf.append(to_format(meta, _pix(meta, cfg)))
     vf_args = ["-vf", ",".join(vf)] if vf else []
 
     # No tiles: ffmpeg's wrapper has no tile option of its own (only
@@ -143,7 +146,7 @@ def _video_args(meta, cq, cfg, trim=None):
         "-svtav1-params", svt_params,
         "-maxrate", str(maxrate),
         "-fps_mode", "passthrough",
-        *color_args,
+        *ffmpeg_color_args(meta),
     ]
 
 
