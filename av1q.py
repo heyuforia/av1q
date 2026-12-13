@@ -75,6 +75,7 @@ def vmaf_cached(ref, dist, meta, cq, cache, cache_path, threads, tag=None):
         ref, dist, meta, cq, cache, cache_path, tag=tag,
         threads=threads, log_dir=cache_path.parent,
         key_base="full", q_key=str(cq),
+        full_pair=_ENGINE.vmaf_full_pair,
         measure=lambda *a: measure_vmaf(*a),
     )
 

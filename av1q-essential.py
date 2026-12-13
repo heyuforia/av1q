@@ -93,6 +93,7 @@ def vmaf_cached_e(ref, dist, meta, crf, cache, cache_path, cfg, tag=None):
         threads=os.cpu_count() or 4,
         log_dir=cfg["e_cache_dir"],
         key_base="vmaf", q_key=crf_str(crf),
+        full_pair=_ENGINE.vmaf_full_pair,
         measure=lambda *a: measure_vmaf(*a),
     )
 

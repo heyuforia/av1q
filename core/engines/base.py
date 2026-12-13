@@ -66,6 +66,13 @@ class Engine:
     banner_extra = ""       # dim suffix after the banner name
     grid = None
     vmaf_key_base = None    # full-encode VMAF cache key: "full" / "vmaf"
+    # How a full encode's frames are matched with the source's for VMAF
+    # (vmaf.measure_vmaf). "grid": the encode was made from a
+    # constant-rate feed of the source, and the reference is re-timed
+    # onto that grid. "time": the encode holds each source frame at its
+    # own time, and each is scored against the source frame nearest in
+    # time. The wrong one scores a sound encode low with no error.
+    vmaf_full_pair = None
     sample_ext = None       # container for sample probe encodes
     # Leftover temp names swept at startup (output dir + shared cache
     # root). Only names THIS engine writes — dest-derived or hash-named —

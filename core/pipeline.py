@@ -346,6 +346,7 @@ def process_videos(cfg, engine):
                     tag=tag,
                     threads=vmaf_threads, log_dir=root_cache,
                     key_base=engine.vmaf_key_base, q_key=grid.fmt(q),
+                    full_pair=engine.vmaf_full_pair,
                 )
 
             if cfg["skip_existing"]:

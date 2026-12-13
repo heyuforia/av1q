@@ -145,7 +145,18 @@ def _video_args(meta, cq, cfg, trim=None):
         # 24fps, 321 at 60fps).
         "-svtav1-params", svt_params,
         "-maxrate", str(maxrate),
+        # Every frame keeps its own time. passthrough alone does not do
+        # that: ffmpeg counts an encoder's time in ticks of one frame at
+        # its guessed rate, and rounds each frame onto a tick. On a
+        # source with variable timing the guess is the mean rate, so
+        # frames that come faster share a tick: about one frame in four
+        # of a phone screen recording left with another frame's time,
+        # and a piece's first frame no longer sat at its keyframe's.
+        # With the filter chain's time base, the source stream's own,
+        # the times pass through as they are. Only the times change,
+        # the coded picture is the same bytes.
         "-fps_mode", "passthrough",
+        "-enc_time_base", "filter",
         *ffmpeg_color_args(meta),
     ]
 
@@ -342,6 +353,7 @@ class SvtAv1FfmpegEngine(Engine):
     banner_extra = ""
     grid = IntGrid()
     vmaf_key_base = "full"
+    vmaf_full_pair = "time"  # one frame out per source frame, at its time
     sample_ext = ".mkv"
     tmp_patterns = ("*_CQ*.tmp.mkv", "sample_enc_*.tmp.mkv")
     ffmpeg_encoders = ("libsvtav1",)

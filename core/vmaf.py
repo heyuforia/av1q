@@ -116,18 +116,40 @@ def _sw_decode_only(path):
 def measure_vmaf(ref, dist, meta, subsample, threads, cache_dir):
     """Compute VMAF score between reference and distorted video.
 
-    meta["vmaf_pair"] == "index" pairs frames by INDEX instead of by
-    timestamp: both chains get identical synthetic timestamps so
-    framesync matches frame n with frame n. vmaf_cached sets this for
-    every sample measurement: the pair is frame-aligned by construction
-    (the search source feeds the encoder 1:1), while its container
+    meta["vmaf_pair"] says which reference frame each encoded frame is
+    scored against. vmaf_cached sets it: "index" for every sample
+    measurement, the engine's own mode (Engine.vmaf_full_pair) for a
+    full one.
+
+    "index" pairs frames by INDEX instead of by timestamp: both chains
+    get identical synthetic timestamps so framesync matches frame n
+    with frame n. The sample pair is frame-aligned by construction (the
+    search source feeds the encoder 1:1), while its container
     timestamps inherit quirks from stream-copied cuts of irregular
     sources — which the timestamp/fps chain turned into one-sided
     dup/drops, collapsing sample VMAF (flat ~76 / P5 ~2 on a sound
-    encode, even in software decode). The full path must keep timestamp
-    pairing: there the encode-side CFR conversion changes the frame
-    count, and mirroring that conversion on the reference is exactly
-    what keeps full VMAF aligned.
+    encode, even in software decode).
+
+    A full pair is matched by timestamp, in one of two ways.
+
+    "grid" (and a meta that states no mode), for an encode made from a
+    constant-rate feed of the source: the feed's conversion changes
+    the frame count, so both chains are re-timed onto one grid at the
+    encode's rate, and mirroring that conversion on the reference is
+    exactly what keeps full VMAF aligned.
+
+    "time", for an encode that holds each source frame at its own time:
+    both chains keep their frames, and each encoded frame is scored
+    once, against the reference frame NEAREST in time. Nearest, because
+    the encode's container rounds a time to its tick (1 ms in
+    Matroska) and the reference keeps the exact one: the default
+    match, the last frame at or before, took the frame before for
+    every time that was rounded down (mean 84 for 92 on one clip). No
+    grid, because on a source with variable timing a grid at the
+    stream's mean rate never shows the frames that come faster (one in
+    four of a phone screen recording), shows the slow ones more than
+    once, and a frame whose time sits on a slot's edge falls into
+    another slot on each side.
 
     Both pictures reach the model as 8-bit 4:2:0. The v1 models read
     color as well as brightness, so the reference must be prepared by
@@ -137,7 +159,8 @@ def measure_vmaf(ref, dist, meta, subsample, threads, cache_dir):
     (color.to_format).
     """
     index_pair = meta.get("vmaf_pair") == "index"
-    fps = None if index_pair else get_fps(dist)
+    time_pair = meta.get("vmaf_pair") == "time"
+    fps = None if index_pair or time_pair else get_fps(dist)
 
     def build_chain(is_ref):
         # The fit, crop and sharpening apply only to the ref chain: dist
@@ -204,6 +227,13 @@ def measure_vmaf(ref, dist, meta, subsample, threads, cache_dir):
     log = make_temp_log(cache_dir, "vmaf", "json")
 
     th = f":n_threads={threads}" if threads > 1 else ""
+    sync = ":ts_sync_mode=nearest" if time_pair else ""
+    # The scored frames leave the graph at the encode's own times.
+    # ffmpeg's null output would round them onto ticks of one frame at
+    # its guessed rate, and print an error line for each frame that
+    # then shares a tick, thousands on a source with variable timing,
+    # ahead of the one line that names a real failure.
+    out_tb = ["-enc_time_base", "filter"] if time_pair else []
     model = vmaf_model(meta)
 
     try:
@@ -228,8 +258,9 @@ def measure_vmaf(ref, dist, meta, subsample, threads, cache_dir):
                 "-filter_complex",
                 f"[0:v]{pf_ref}[r];[1:v]{pf_dist}[d];"
                 f"[d][r]libvmaf=model=version={model}:"
-                f"n_subsample={subsample}{th}:"
+                f"n_subsample={subsample}{th}{sync}:"
                 f"log_fmt=json:log_path={escape_filter_path(log)}",
+                *out_tb,
                 # The graph's unlabeled output stops only the automatic
                 # video pick: without -an ffmpeg also maps and decodes the
                 # best audio track, and one it cannot decode fails the run.
@@ -299,7 +330,8 @@ def stored_vmaf(entry, key, size):
 
 
 def vmaf_cached(ref, dist, meta, q, cache, cache_path, *, tag=None,
-                threads, log_dir, key_base, q_key, measure=None):
+                threads, log_dir, key_base, q_key, full_pair=None,
+                measure=None):
     """Compute VMAF with file-based caching — shared by both pipelines'
     exact-signature wrappers.
 
@@ -314,7 +346,8 @@ def vmaf_cached(ref, dist, meta, q, cache, cache_path, *, tag=None,
 
     A tagged measurement is a sample probe, and sample pairs are matched
     by frame index (see measure_vmaf); untagged full-file pairs keep
-    timestamp pairing.
+    timestamp pairing, in the way `full_pair` names, the engine's
+    Engine.vmaf_full_pair.
 
     `measure` defaults to this module's measure_vmaf; the wrappers inject
     a late-binding closure so their module-level monkeypatch seam stays
@@ -331,6 +364,8 @@ def vmaf_cached(ref, dist, meta, q, cache, cache_path, *, tag=None,
         measure = measure_vmaf
     if tag:
         meta = {**meta, "vmaf_pair": "index"}
+    elif full_pair:
+        meta = {**meta, "vmaf_pair": full_pair}
     key = f"{tag}_{key_base}" if tag else key_base
     hit = stored_vmaf(cache["entries"].get(q_key), key, dist_size)
     if hit:

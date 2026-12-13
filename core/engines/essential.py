@@ -533,6 +533,7 @@ class EssentialEngine(Engine):
     banner_extra = f" {DIM}SVT-AV1-Essential {MIDDOT} VMAF{RESET}"
     grid = QuarterGrid()
     vmaf_key_base = "vmaf"
+    vmaf_full_pair = "grid"  # the constant-rate feed's frames (_feed_cmd)
     sample_ext = ".ivf"  # the encoder's own output (_scratch)
     # The clean-sample temp is written by prep_sample's lossless x264
     # pass beside the shared concats, hence its pattern here.

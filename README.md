@@ -34,7 +34,7 @@ For every file:
 ## Requirements
 
 - **Python 3.8+**
-- **ffmpeg** and **ffprobe**, built with:
+- **ffmpeg** and **ffprobe** 6.1 or newer, built with:
   - `libsvtav1` (SVT-AV1 encoder)
   - `libvmaf` 3.2.1 or newer (VMAF quality metrics, with the VMAF v1 models)
 
