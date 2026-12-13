@@ -62,11 +62,34 @@ def own_process_group():
     return {"start_new_session": True}
 
 
+# The characters cmd.exe and PowerShell take as their own outside
+# quotes. A filter chain can hold one: the sharpening's format list is
+# split by '|'.
+_WIN_SHELL_CHARS = frozenset("&|<>^")
+
+
+def win_cmdline(cmd):
+    """A command line as a Windows shell would take it. list2cmdline
+    quotes an argument only for a space or a tab, which is all the
+    program's own parser needs, so an argument with a shell character
+    stays bare and a pasted line would be cut there. Such an argument
+    is quoted too; the backslashes at its end are doubled, as that
+    parser reads them ahead of a closing quote."""
+    parts = []
+    for arg in cmd:
+        one = subprocess.list2cmdline([arg])
+        if not one.startswith('"') and _WIN_SHELL_CHARS.intersection(one):
+            tail = len(one) - len(one.rstrip("\\"))
+            one = '"' + one + "\\" * tail + '"'
+        parts.append(one)
+    return " ".join(parts)
+
+
 def fmt_cmd(cmd):
     """A command line spelled the way this OS's shell would take it, for
     failure messages."""
     if os.name == "nt":
-        return subprocess.list2cmdline(cmd)
+        return win_cmdline(cmd)
     return " ".join(map(shlex.quote, cmd))
 
 
