@@ -56,10 +56,7 @@ from .sampling import (
     sample_identity, sampling_plan,
 )
 from .sharpen import sharpen_token
-from .tools import (
-    find_vmaf_cuda_optional, have_ffmpeg, local_ffmpeg_dir,
-    missing_ffmpeg_components,
-)
+from .tools import have_ffmpeg, local_ffmpeg_dir, missing_ffmpeg_components
 from .ui import (
     BOLD, CHECK, CROSS, DIM, GREEN, LABEL_W, MIDDOT, ORANGE, PURPLE, RED,
     RESET, SEP, fmt_size, fmt_time, fmt_vmaf, label,
@@ -117,6 +114,18 @@ def process_videos(cfg, engine):
             f" {', '.join(missing)}{hint}"
         )
         return 1
+    # The filter list cannot say which models the build's libvmaf
+    # carries, so one small measurement asks, here for the same reason
+    # as the list above. A forced quantizer measures nothing.
+    if cfg.get("force_q") is None:
+        refusal = core_vmaf.model_load_error()
+        if refusal:
+            print(
+                f"{CROSS} ffmpeg ({local_ffmpeg_dir() or 'PATH'}) cannot"
+                f" score with the VMAF v1 models ({refusal}); they need"
+                f" a build with libvmaf 3.2.1 or newer"
+            )
+            return 1
     try:
         engine.setup(cfg)
     except OSError as e:
@@ -145,22 +154,6 @@ def process_videos(cfg, engine):
     local_ff = local_ffmpeg_dir()
     notes = [f"ffmpeg: {local_ff}"] if local_ff else []
     notes += engine.launch_notes(cfg)
-    # A scoring build under tools/ is there on purpose, so the run says
-    # which way its scores are computed: nothing else on screen shows it,
-    # and a build the card cannot run, or one made without a filter the
-    # measurement names, would otherwise go unnoticed.
-    if force_q is None and find_vmaf_cuda_optional():
-        if core_vmaf.cuda_scorer():
-            notes.append("vmaf: scored on the GPU")
-        elif core_vmaf.cuda_missing_filters():
-            notes.append(
-                "vmaf: the GPU scoring build was built without"
-                f" {', '.join(core_vmaf.cuda_missing_filters())},"
-                " scored on the CPU"
-            )
-        else:
-            notes.append("vmaf: the GPU scoring build cannot run here,"
-                         " scored on the CPU")
     # More than one encoder at once is a choice of this machine's size
     # (or --workers), invisible otherwise.
     if cfg["resume_encodes"] and cfg["workers"] > 1:

@@ -17,7 +17,7 @@ For every file:
 
 ## Features
 
-- **VMAF-targeted encoding.** Hits a perceptual quality target instead of a fixed CRF.
+- **VMAF-targeted encoding.** Hits a perceptual quality target instead of a fixed CRF. Scores come from Netflix's VMAF v1 models, which also read color and banding: the 4K model for 4K files, and the high frame rate model for 50 and 60 fps files.
 - **Resolution-aware defaults.** VMAF targets auto-select by resolution: 94 for HD, 93 for SD, 93 for 4K.
 - **Bitrate floors.** Per-resolution minimums (1 Mbps at 720p, 1.8 at 1080p, 2.5 at 1440p, 4.5 at 2160p, 8 at 4320p) prevent VMAF-misleading low-bitrate encodes. They're starvation backstops, not targets. A file's resolution is the 16:9 screen its picture fills in width or height, so a widescreen film stored without its black bars (1920x800) counts as 1080p, and a portrait clip counts like its landscape twin.
 - **Scene-based sampling.** Fast quality estimation, so the search never encodes the whole file.
@@ -36,16 +36,15 @@ For every file:
 - **Python 3.8+**
 - **ffmpeg** and **ffprobe**, built with:
   - `libsvtav1` (SVT-AV1 encoder)
-  - `libvmaf` (VMAF quality metrics)
+  - `libvmaf` 3.2.1 or newer (VMAF quality metrics, with the VMAF v1 models)
 
-Most ffmpeg builds from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) (Windows) or [BtbN](https://github.com/BtbN/FFmpeg-Builds/releases) (Linux/Windows) include both. On macOS: `brew install ffmpeg`.
+Recent ffmpeg builds from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) (Windows) or [BtbN](https://github.com/BtbN/FFmpeg-Builds/releases) (Linux/Windows) include both. On macOS: `brew install ffmpeg`.
 
-av1q uses the ffmpeg on your PATH by default. To run a specific build instead, put `ffmpeg` and `ffprobe` together in a folder named `ffmpeg` next to `av1q.py`. Both files have to be in that folder, otherwise av1q falls back to PATH. When a local build is used, its folder is printed at the top of the run. At startup av1q asks the build it found for its encoder and filter lists, and stops with a message naming what is missing if `libsvtav1` or `libvmaf` is not there.
+av1q uses the ffmpeg on your PATH by default. To run a specific build instead, put `ffmpeg` and `ffprobe` together in a folder named `ffmpeg` next to `av1q.py`. Both files have to be in that folder, otherwise av1q falls back to PATH. When a local build is used, its folder is printed at the top of the run. At startup av1q asks the build it found for its encoder and filter lists, and stops with a message naming what is missing if `libsvtav1` or `libvmaf` is not there. It also scores two small generated pictures, and stops with a message if the build's libvmaf is too old for the VMAF v1 models.
 
 ### Optional
 
 - [colorama](https://pypi.org/project/colorama/) for Windows terminal colors (`pip install colorama`). Works without it.
-- GPU VMAF scoring on NVIDIA cards. On Windows with an NVIDIA card, av1q downloads a second, small ffmpeg on first run (about 12 MB, checksum verified) and uses it only to compute VMAF scores on the card. In a first test that was about 1.8 times faster, with scores that match the CPU. No official ffmpeg build includes the GPU VMAF filter yet, so it comes from [av1q-gpu-vmaf](https://github.com/heyuforia/av1q-gpu-vmaf), built in the open from the official sources. Your encodes still use your own ffmpeg. If the download fails, or on any other card, VMAF is computed on the CPU as before.
 
 ## Usage
 
@@ -107,7 +106,7 @@ python av1q.py --sharpen 0.3
 python av1q.py --sharpen 0
 ```
 
- VMAF is measured against the source sharpened the same way, so the quality target still means what it says. Measured against the original, the standard VMAF model would score the sharpening itself as a quality gain, and the search would spend that gain on a lower quality setting. The encoder has to keep the added edge detail, so expect larger files at the same target wherever VMAF sets the size; where the bitrate floor sets it, the size stays the same. Sharpened outputs carry `_sharp0.5` in their name and sit beside unsharpened ones, so the two are easy to compare by eye.
+ VMAF is measured against the source sharpened the same way, so the quality target still means what it says. Measured against the original, the score would count the sharpening itself and not only the encode, and the search would follow that. The encoder has to keep the added edge detail, so expect larger files at the same target wherever VMAF sets the size; where the bitrate floor sets it, the size stays the same. Sharpened outputs carry `_sharp0.5` in their name and sit beside unsharpened ones, so the two are easy to compare by eye.
 
 ### Options
 

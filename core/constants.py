@@ -98,6 +98,13 @@ TIER_ALLOWANCE = 0.05
 # target. --overwrite searches it again at the new value.
 TARGET_VMAF_BY_RES = {0: 93.0, 720: 94.0, 2160: 93.0}
 
+# Mean frame rate from which a file is scored by the VMAF v1 model made
+# for high frame rates. Netflix calibrated the standard models for 24 to
+# 30 fps and the high frame rate ones for 50 and 60 fps, about double.
+# The cut sits between the two groups, so 48 fps, double the cinema
+# rate, is on the high side.
+VMAF_HFR_MIN_FPS = 40.0
+
 # av1q's peak cap: libsvtav1 runs capped CRF with a max bitrate of
 # MAXRATE_FACTOR × the source's own bitrate (the container's rate, audio
 # included). A ceiling on peaks, never a target: SVT checks it over each

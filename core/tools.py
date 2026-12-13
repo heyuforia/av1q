@@ -1,8 +1,7 @@
 """Where the external binaries come from: ffmpeg and ffprobe, where a
-build dropped into the av1q folder outranks PATH, and the tool binaries
-under <repo>/tools (SvtAv1EncApp, and an ffmpeg that scores VMAF on an
-NVIDIA card), each downloaded at a pinned version on the first run that
-finds none."""
+build dropped into the av1q folder outranks PATH, and the tool binary
+under <repo>/tools (SvtAv1EncApp), downloaded at a pinned version on
+the first run that finds none."""
 
 import hashlib
 import os
@@ -18,23 +17,14 @@ from .util import run_cmd, suppress_win_error_dialog
 # tools/ directory live.
 _ROOT = Path(__file__).resolve().parent.parent
 
-_vmaf_cuda_exe = False  # False = not looked for yet; None = absent
 _ff_pair = None  # memo: (ffmpeg, ffprobe) commands, resolved once
 _ff_options = None  # memo: option names the resolved ffmpeg takes
 
-# First-run downloads are pinned to the builds this code was tested
+# The first-run download is pinned to the build this code was tested
 # with, and a file is refused unless its SHA-256 matches: a binary that
-# will run here must be byte for byte the tested one. Every lookup takes
-# a copy already under tools/ or on PATH first, so raising a pin changes
-# fresh installs only; delete the old copy to fetch the new one.
-# No official ffmpeg build carries the libvmaf_cuda filter. This one is
-# built for av1q from the official sources, Windows only: one static
-# program that needs nothing beyond the NVIDIA driver.
-_VMAF_CUDA_VERSION = "9.1-r2"
-_VMAF_CUDA_URL = ("https://github.com/heyuforia/av1q-gpu-vmaf/releases/"
-                  "download/{version}/ffmpeg-vmaf-cuda-{version}-win64.zip")
-_VMAF_CUDA_SHA256 = (
-    "720c2c536d2e308dd297b51973b60215ee0f736d7e4b1d61d54e187a1e950b47")
+# will run here must be byte for byte the tested one. The lookup takes
+# a copy already under tools/ or on PATH first, so raising the pin
+# changes fresh installs only; delete the old copy to fetch the new one.
 _ENCODER_VERSION = "4.3.1-fgs_hotfix"
 _ENCODER_RELEASE = ("https://github.com/nekotrix/SVT-AV1-Essential/"
                     f"releases/tag/v{_ENCODER_VERSION}-Essential")
@@ -148,17 +138,16 @@ def have_ffmpeg():
     return all(os.path.isabs(c) or shutil.which(c) for c in _resolve_ff())
 
 
-def missing_ffmpeg_components(encoders=(), filters=(), exe=None):
-    """Names among `encoders` / `filters` that an ffmpeg build lacks:
-    the resolved build, or the build `exe` when one is named. Asked of
-    the binary itself (-encoders and -filters list what was compiled
-    in; each row is flags, name, description). Raises like run_cmd when
-    the build cannot be executed at all."""
+def missing_ffmpeg_components(encoders=(), filters=()):
+    """Names among `encoders` / `filters` that the resolved ffmpeg build
+    lacks, asked of the binary itself (-encoders and -filters list what
+    was compiled in; each row is flags, name, description). Raises like
+    run_cmd when ffmpeg cannot be executed at all."""
     missing = []
     for flag, wanted in (("-encoders", encoders), ("-filters", filters)):
         if not wanted:
             continue
-        out = run_cmd([exe or ffmpeg_exe(), "-hide_banner", flag]).stdout
+        out = run_cmd([ffmpeg_exe(), "-hide_banner", flag]).stdout
         present = set()
         for line in out.splitlines():
             parts = line.split()
@@ -206,64 +195,6 @@ def _find_in_tools(stem):
         if hit.is_file():
             return hit
     return None
-
-
-_NVIDIA_VENDOR_ID = "10DE"  # PCI-SIG
-_DISPLAY_CLASS_GUID = "{4d36e968-e325-11ce-bfc1-08002be10318}"
-
-
-def _present_display_adapters():
-    """Device instance IDs (PCI\\VEN_10DE&DEV_...\\...) of the display
-    adapters present right now, asked of the PnP configuration manager
-    with its present-only filter. Raises OSError when the query fails.
-
-    The display class key in the registry cannot answer this: it keeps
-    the driver entries of an adapter taken out of the machine but never
-    uninstalled, so a swapped-out NVIDIA card would read as present and
-    its scoring build would be downloaded for a machine that cannot run
-    it.
-    """
-    import ctypes
-    from ctypes import wintypes
-
-    CR_SUCCESS, CR_BUFFER_SMALL = 0x00, 0x1A
-    CM_GETIDLIST_FILTER_PRESENT, CM_GETIDLIST_FILTER_CLASS = 0x100, 0x200
-    flags = CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT
-    cm = ctypes.WinDLL("cfgmgr32")
-    size_fn = cm.CM_Get_Device_ID_List_SizeW
-    size_fn.argtypes = [ctypes.POINTER(wintypes.ULONG), wintypes.LPCWSTR,
-                        wintypes.ULONG]
-    list_fn = cm.CM_Get_Device_ID_ListW
-    list_fn.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.ULONG,
-                        wintypes.ULONG]
-    size_fn.restype = list_fn.restype = wintypes.ULONG
-    # A second pass covers an adapter arriving between the two calls.
-    for _ in range(2):
-        n = wintypes.ULONG()
-        cr = size_fn(ctypes.byref(n), _DISPLAY_CLASS_GUID, flags)
-        if cr != CR_SUCCESS:
-            break
-        buf = ctypes.create_unicode_buffer(n.value)
-        cr = list_fn(_DISPLAY_CLASS_GUID, buf, n.value, flags)
-        if cr == CR_SUCCESS:
-            return [s for s in buf[:n.value].split("\0") if s]
-        if cr != CR_BUFFER_SMALL:
-            break
-    raise OSError(f"CM_Get_Device_ID_List failed (CONFIGRET {cr:#x})")
-
-
-def _nvidia_card_present():
-    """True when one of the display adapters present is an NVIDIA card.
-
-    Decided on the PCI vendor ID of each adapter, never on its name, so
-    a card beside another maker's integrated GPU still counts. A failed
-    query reads as no card.
-    """
-    try:
-        ids = [i.upper() for i in _present_display_adapters()]
-    except (AttributeError, OSError):  # no cfgmgr32, or the query failed
-        return False
-    return any(i.startswith(f"PCI\\VEN_{_NVIDIA_VENDOR_ID}&") for i in ids)
 
 
 def _http_download(url, label, total=0):
@@ -361,72 +292,6 @@ def _zip_member(data, name):
         return z.read(members[0])
 
 
-def _download_vmaf_cuda(dest):
-    """First-run fetch of the pinned GPU scoring build into dest/, on a
-    Windows machine with an NVIDIA card: libvmaf_cuda is CUDA only, and
-    the pinned build is a Windows program.
-
-    The release zip holds the program as ffmpeg.exe beside its licence
-    texts. Only the program is kept, under the name the lookup asks
-    for: named ffmpeg beside an ffprobe, it would be taken for the main
-    build (_resolve_ff). Returns the exe path, or None with the reason
-    printed: scoring falls back to the CPU, so a dead network or a
-    deleted release must never break the pipeline.
-    """
-    if sys.platform != "win32" or not _nvidia_card_present():
-        return None
-    name = f"ffmpeg-vmaf-cuda-{_VMAF_CUDA_VERSION}.exe"
-    exe = dest / name
-    staged = _staging_path(dest, name)
-    try:
-        data = _fetch_pinned(
-            _VMAF_CUDA_URL.format(version=_VMAF_CUDA_VERSION),
-            "GPU VMAF ffmpeg", _VMAF_CUDA_SHA256,
-        )
-        program = _zip_member(data, "ffmpeg.exe")
-        dest.mkdir(parents=True, exist_ok=True)
-        staged.write_bytes(program)
-        staged.replace(exe)
-        return exe
-    except Exception as e:
-        # The lookup found no exe and an install lands it whole, by one
-        # rename, so one here now is the same pinned install, finished
-        # by a run launched beside this one. Windows refuses to replace
-        # a file that run has open, which is the likely failure here;
-        # its copy serves.
-        if exe.is_file():
-            return exe
-        print(f"{DIM}GPU VMAF ffmpeg download failed ({e}){RESET}")
-        return None
-    finally:
-        try:
-            staged.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-
-def find_vmaf_cuda_optional():
-    """An ffmpeg build that carries the libvmaf_cuda filter, for VMAF
-    scoring only: the first `ffmpeg-vmaf-cuda*` program under ./tools
-    (any depth), else the pinned build downloaded into
-    tools/ffmpeg-vmaf-cuda/ on a Windows machine with an NVIDIA card;
-    None when neither gives one.
-
-    It goes by its own name and never as `ffmpeg`: a folder under tools/
-    that holds ffmpeg and ffprobe is the build for everything
-    (_resolve_ff), and this one must never encode. A failed download is
-    not remembered, by choice, so every launch without the build tries
-    again and can wait out the download's 120 s timeout.
-    """
-    global _vmaf_cuda_exe
-    if _vmaf_cuda_exe is False:
-        _vmaf_cuda_exe = (
-            _find_in_tools("ffmpeg-vmaf-cuda*")
-            or _download_vmaf_cuda(_ROOT / "tools" / "ffmpeg-vmaf-cuda")
-        )
-    return _vmaf_cuda_exe
-
-
 def _download_encoder(dest):
     """First-run fetch of the pinned SVT-AV1-Essential build into dest/,
     trying this platform's builds in order.
@@ -463,8 +328,11 @@ def _download_encoder(dest):
                 return exe
             print(f"{DIM}{name} can't run on this CPU{RESET}")
         except Exception as e:
-            # As in _download_vmaf_cuda: a run launched beside this one
-            # installed the same build first and may be running it.
+            # The lookup found no exe and an install lands it whole, by
+            # one rename, so one here now is the same pinned install,
+            # finished by a run launched beside this one. Windows
+            # refuses to replace a file that run has open, which is the
+            # likely failure here; its copy serves.
             if exe.is_file():
                 return exe
             print(f"{DIM}{name} failed ({e}){RESET}")

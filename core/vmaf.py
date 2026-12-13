@@ -1,109 +1,98 @@
-"""VMAF measurement via ffmpeg's libvmaf filter, on the GPU through
-libvmaf_cuda when a scoring build and an NVIDIA card are there, plus the
-shared file-cached wrapper both pipelines build on."""
+"""VMAF measurement via ffmpeg's libvmaf filter with the VMAF v1
+models, plus the shared file-cached wrapper both pipelines build on."""
 
 import json
 import math
 import subprocess
 import time
 
+from .constants import VMAF_HFR_MIN_FPS
 from .fit import fit_filter, fit_input
 from .probe import (
-    UNTAGGED, detect_hwaccel, get_fps, hw_decode_unsafe, res_tier,
+    UNTAGGED, detect_hwaccel, get_fps, hw_decode_unsafe, parse_rate, res_tier,
 )
 from .sharpen import sharpen_filter
-from .tools import (
-    ffmpeg_exe, ffprobe_exe, find_vmaf_cuda_optional,
-    missing_ffmpeg_components,
-)
-from .ui import DIM, RED, RESET
+from .tools import ffmpeg_exe, ffprobe_exe
+from .ui import RED, RESET
 from .util import (
     _temp_files, atomic_write_json, escape_filter_path, make_temp_log, run_cmd,
-    suppress_win_error_dialog,
 )
 
-_cuda_probe = None  # memo: (scoring command or None, filters it lacks)
-
-# One named CUDA device for both uploads. libvmaf_cuda copies its two
-# inputs inside the CUDA context of the first and checks nothing about
-# the second. hwupload takes the device named here; hwupload_cuda opens
-# a context of its own per instance and would hand the filter frames
-# from two.
-_CUDA_DEVICE = ["-init_hw_device", "cuda=gpu", "-filter_hw_device", "gpu"]
-
-# Every filter a GPU measurement can name: the fit, the frame pairing,
-# the crop, the sharpening, the HDR tonemap, the upload and the scoring,
-# and `color`, the picture the scoring probe generates. The pinned
-# scoring build is made with these filters and few others, so a name
-# added here needs a new build that carries it before the pin serves
-# it.
-_CUDA_FILTERS = (
-    "scale", "pad", "format", "settb", "setpts", "fps", "crop", "cas",
-    "setparams", "zscale", "tonemap", "hwupload", "libvmaf_cuda", "color",
-)
+# The model family every score is read on. The targets, the acceptance
+# band and each file's calibration are numbers on this family's scale,
+# and a score of another family is another ruler: Netflix calibrated v1
+# to v0.6.1 on average only, and one fast-moving clip read 4 points
+# lower on v1 while a calm file read level.
+_MODEL_FAMILY = "vmaf_v1.0.16"
 
 
-def _probe_cuda():
-    """(the scoring build's command when it can score on this machine's
-    card, else None; the names of _CUDA_FILTERS the build lacks). Asked
-    once, of the build find_vmaf_cuda_optional gives; no build is
-    (None, ()).
+def vmaf_model(meta):
+    """The built-in libvmaf model that scores this file's pictures.
 
-    Two questions, both asked of the build itself. First its filter
-    list: the run below names three filters, so a build without another
-    one a real chain holds would pass it and then fail every
-    measurement. Then a real run, as detect_hwaccel asks its decoder:
-    two generated pictures uploaded and scored. The filter list cannot
-    answer that one, because it names libvmaf_cuda just the same on a
-    machine with no NVIDIA card or with a driver the build cannot use.
+    Two facts of the file pick it. The resolution tier picks the screen
+    the model assumes: the 4K model (4K at 1.5 screen heights, 0 to 100,
+    the one Netflix names as the 4K default) from the 2160 tier up, the
+    1080p model at 3 screen heights below it. A 3840x1600 film fills a
+    4K screen's width, and a portrait 1440x2560 clip is a 1440p picture
+    turned on its side. The frame rate picks the motion reading: from
+    VMAF_HFR_MIN_FPS up, the model Netflix calibrated for 50 and 60 fps.
+
+    The rate is the file's mean one, frames shown per second, which is
+    the gap the motion feature sees between neighbour frames: the exact
+    mean when the container states its frame count, else the stated
+    average, else ffmpeg's own guess. Read from the file's facts only,
+    never from the pair measured, so a sample probe and the full encode
+    of one file are scored by one model.
     """
-    global _cuda_probe
-    if _cuda_probe is None:
-        _cuda_probe = (None, ())
-        exe = find_vmaf_cuda_optional()
-        if exe:
-            picture = ["-f", "lavfi", "-i", "color=s=640x360:d=0.2"]
-            try:
-                # A build that cannot start must read as unusable, never
-                # hold the launch on a Windows crash box.
-                with suppress_win_error_dialog():
-                    lacks = missing_ffmpeg_components(
-                        filters=_CUDA_FILTERS, exe=str(exe))
-                    if lacks:
-                        _cuda_probe = (None, tuple(lacks))
-                        return _cuda_probe
-                    # -nostdin: a 'q' typed in the window would end the
-                    # run at exit 0 with nothing scored, and a 'c' would
-                    # hold it to the timeout.
-                    r = subprocess.run(
-                        [str(exe), *_CUDA_DEVICE, "-v", "error",
-                         "-hide_banner", "-nostdin", *picture, *picture,
-                         "-filter_complex",
-                         "[0:v]format=yuv420p,hwupload[r];"
-                         "[1:v]format=yuv420p,hwupload[d];"
-                         "[d][r]libvmaf_cuda",
-                         "-f", "null", "-"],
-                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                        timeout=60,
-                    )
-                if r.returncode == 0:
-                    _cuda_probe = (str(exe), ())
-            except (subprocess.TimeoutExpired, OSError, RuntimeError):
-                pass
-    return _cuda_probe
+    rate = (
+        meta.get("mean_fps")
+        or parse_rate(meta.get("fps"))
+        or parse_rate(meta.get("picture_rate"))
+        or 0.0
+    )
+    hfr = "_hfr" if rate >= VMAF_HFR_MIN_FPS else ""
+    screen = (
+        "_1d5h_2160" if res_tier(meta["w"], meta["h"]) >= 2160 else "_3d0h"
+    )
+    return f"{_MODEL_FAMILY}{hfr}{screen}"
 
 
-def cuda_scorer():
-    """The scoring build's command when it can score on this machine's
-    card, else None (_probe_cuda)."""
-    return _probe_cuda()[0]
+def model_load_error():
+    """None when the resolved ffmpeg build scores with the v1 models,
+    else one line saying why not.
 
-
-def cuda_missing_filters():
-    """The filters a GPU measurement can name that the scoring build
-    was built without. Empty when it has them all, and when there is
-    no build (_probe_cuda)."""
-    return _probe_cuda()[1]
+    Asked by a real measurement of two generated pictures, as
+    detect_hwaccel asks its decoder: the build's filter list names
+    libvmaf the same whatever models its libvmaf carries, and a libvmaf
+    from before 3.2.0 has none of this family. One model answers for
+    all: libvmaf got the whole family in one release. The pictures are
+    640 wide because the family's banding feature refuses a picture
+    under 216 pixels on both sides.
+    """
+    picture = ["-f", "lavfi", "-i", "color=s=640x360:d=0.2"]
+    try:
+        # -nostdin: a 'c' typed in the window would hold the run to the
+        # timeout, which would read as a build without the models.
+        r = subprocess.run(
+            [ffmpeg_exe(), "-v", "error", "-hide_banner", "-nostdin",
+             *picture, *picture,
+             "-filter_complex",
+             "[0:v]format=yuv420p[r];[1:v]format=yuv420p[d];"
+             f"[d][r]libvmaf=model=version={_MODEL_FAMILY}_3d0h",
+             "-f", "null", "-"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace", timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        return "the test measurement timed out"
+    except OSError as e:
+        return str(e)
+    if r.returncode == 0:
+        return None
+    # The first line: ffmpeg names the cause there, and its last lines
+    # say only that the run failed.
+    return ((r.stderr or "").strip().splitlines() or [""])[0] or (
+        f"exit {r.returncode}")
 
 
 def _sw_decode_only(path):
@@ -139,13 +128,9 @@ def measure_vmaf(ref, dist, meta, subsample, threads, cache_dir):
     count, and mirroring that conversion on the reference is exactly
     what keeps full VMAF aligned.
 
-    With a scoring build (cuda_scorer) the score is computed on the
-    card: that build runs the whole command, both pictures are prepared
-    on the CPU exactly as below and then uploaded, and libvmaf_cuda
-    scores them. Only the arithmetic moves: on a real sample the mean
-    and P5 matched the CPU's to four decimals and no frame differed by
-    0.01. A failed GPU attempt is measured again by the main build on
-    the CPU, and a line says so.
+    Both pictures reach the model as 8-bit 4:2:0. The v1 models read
+    color as well as brightness, so the reference must be prepared by
+    the encoder feed's own steps in all three planes.
     """
     index_pair = meta.get("vmaf_pair") == "index"
     fps = None if index_pair else get_fps(dist)
@@ -210,13 +195,7 @@ def measure_vmaf(ref, dist, meta, subsample, threads, cache_dir):
     log = make_temp_log(cache_dir, "vmaf", "json")
 
     th = f":n_threads={threads}" if threads > 1 else ""
-    # The 4K model assumes a 4K screen, so it follows the resolution
-    # tier: a 3840x1600 film fills a 4K screen's width, and a portrait
-    # 1440x2560 clip is a 1440p picture turned on its side.
-    model = (
-        "vmaf_4k_v0.6.1" if res_tier(meta["w"], meta["h"]) >= 2160
-        else "vmaf_v0.6.1"
-    )
+    model = vmaf_model(meta)
 
     try:
         hw = detect_hwaccel()
@@ -225,65 +204,37 @@ def measure_vmaf(ref, dist, meta, subsample, threads, cache_dir):
         # not the file meta describes.
         if hw and (_sw_decode_only(ref) or _sw_decode_only(dist)):
             hw = None
-        scorer = cuda_scorer()
-        # (scoring build or None, hardware decoder or None) in the order
-        # tried: GPU scoring first, each with the hardware decoder first.
-        attempts = [
-            (gpu, accel)
-            for gpu in ([scorer, None] if scorer else [None])
-            for accel in ([hw, None] if hw else [None])
-        ]
-
-        gpu_error = None
-        for gpu, accel in attempts:
-            cmd = [gpu, *_CUDA_DEVICE] if gpu else [ffmpeg_exe()]
+        for accel in ([hw, None] if hw else [None]):
             # -nostdin: the log is read as the whole measurement on exit
             # 0, and ffmpeg's interactive 'q' would end the run there
             # with a log of the first frames only.
-            cmd += ["-v", "error", "-hide_banner", "-nostdin"]
+            cmd = [ffmpeg_exe(), "-v", "error", "-hide_banner", "-nostdin"]
             if accel:
                 cmd += ["-hwaccel", accel]
             cmd += [*fit_input(meta), "-i", str(ref)]
             if accel:
                 cmd += ["-hwaccel", accel]
             cmd += ["-i", str(dist)]
-            # libvmaf_cuda takes libvmaf's options, n_threads excepted:
-            # with it the filter dies on an access violation.
-            upload, scoring = (
-                (",hwupload", "libvmaf_cuda=") if gpu else ("", "libvmaf=")
-            )
             cmd += [
                 "-filter_complex",
-                f"[0:v]{pf_ref}{upload}[r];[1:v]{pf_dist}{upload}[d];"
-                f"[d][r]{scoring}model=version={model}:"
-                f"n_subsample={subsample}{'' if gpu else th}:"
+                f"[0:v]{pf_ref}[r];[1:v]{pf_dist}[d];"
+                f"[d][r]libvmaf=model=version={model}:"
+                f"n_subsample={subsample}{th}:"
                 f"log_fmt=json:log_path={escape_filter_path(log)}",
                 # The graph's unlabeled output stops only the automatic
                 # video pick: without -an ffmpeg also maps and decodes the
                 # best audio track, and one it cannot decode fails the run.
                 "-an", "-f", "null", "-",
             ]
-            # A GPU attempt that crashes must fall through to the next
-            # one, never stop the batch on a Windows crash box.
-            with suppress_win_error_dialog():
-                r = subprocess.run(
-                    cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    text=True, encoding="utf-8", errors="replace",
-                )
+            r = subprocess.run(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, encoding="utf-8", errors="replace",
+            )
             if r.returncode == 0:
                 break
-            if gpu:
-                # The first line: ffmpeg names the cause there, and its
-                # last lines say only that the run failed.
-                gpu_error = (
-                    (r.stderr or "").strip().splitlines() or [""]
-                )[0] or f"exit {r.returncode}"
         else:
             tail = "\n".join((r.stderr or "").splitlines()[-80:])
             raise RuntimeError(f"VMAF ffmpeg failed (exit {r.returncode})\n{tail}")
-        if gpu_error and not gpu:
-            print(f" {DIM}VMAF scored on the CPU, GPU scoring failed"
-                  f" ({gpu_error}){RESET}")
 
         with open(log, "r", encoding="utf-8") as fh:
             data = json.load(fh)
