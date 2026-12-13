@@ -314,7 +314,16 @@ def search(source, meta, target, enc_func, cfg, engine,
         return est
 
     def fit_slope(q0, vm0, q1, vm1):
-        """Refit the VMAF slope from two probes when both measured."""
+        """Refit the VMAF slope from two probes when both measured.
+
+        At any distance, unlike the decay (local_decay). Two neighbour
+        quarter steps read a noisy slope, but a refused reading leaves
+        the cold-start guess, which no file's content is tied to and
+        which sits further from the truth than the noisy reading. In a
+        replay over measured quarter-step scores every least distance
+        tried cost refine more full encodes and saved the search no
+        probe.
+        """
         nonlocal slope, slope_measured
         if (q0 != q1 and math.isfinite(vm0["mean"])
                 and math.isfinite(vm1["mean"])):

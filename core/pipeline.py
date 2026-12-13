@@ -1443,7 +1443,9 @@ def process_videos(cfg, engine):
                 # is engine-neutral, since each engine's curve sits in a
                 # different place inside it. The decay is read only off
                 # two encodes at least DECAY_MIN_SPAN apart, as in the
-                # search: closer ones keep the decay this pass has.
+                # search: closer ones keep the decay this pass has. The
+                # slope is refit at any distance, as in the search too
+                # (fit_slope in core/search.py holds the reason).
                 qs_v = sorted(
                     c for c, p in full_points.items()
                     if math.isfinite(p["vmaf"].get("mean", float("nan")))
