@@ -96,10 +96,10 @@ def search(source, meta, target, enc_func, cfg, engine,
     estimate_max_q_for_floor).
 
     Returns (best, vmaf_result, enc_time, vmaf_time, state). state
-    carries the fitted models for the caller's refine loop (the VMAF
-    slope and the measured decay are None unless probes measured them)
-    and each probe's bitrate, keyed by quantizer. On the full path
-    those probes are the full encodes themselves.
+    carries the fits for the caller's calibration (the VMAF slope and
+    the measured decay, each None unless probes measured it) and each
+    probe's bitrate, keyed by quantizer. On the full path those probes
+    are the full encodes themselves.
     """
     grid = engine.grid
     min_q, max_q = engine.q_bounds(cfg)
@@ -647,19 +647,17 @@ def search(source, meta, target, enc_func, cfg, engine,
         tested[best] = measure_fn(source, tested_paths[best], best)
         vmaf_time += time.time() - t0
 
-    # Slopes for caller's post-search refinement. Decay is fitted from the
-    # points nearest the floor — the regime where the refine loop uses it.
-    # Neither measured value falls back to its cold-start guess, so the
-    # caller never rolls a guess into the calibration.
-    bitrate_decay = default_decay
+    # The fits for the caller's calibration, where its refine loop reads
+    # them. Decay is fitted from the points nearest the floor, the regime
+    # where the refine loop uses it. Neither value falls back to its
+    # cold-start guess, so the caller never rolls a guess into the
+    # calibration. The decay is the raw reading: the caller owns its
+    # sanity range and keeps only a reading inside it.
     measured_decay = None
     if min_kbps:
-        m = local_decay(eff_floor())
-        if m:
-            bitrate_decay = measured_decay = m
+        measured_decay = local_decay(eff_floor())
     state = {
         "vmaf_slope": slope if slope_measured else None,
-        "bitrate_decay": bitrate_decay,
         "measured_decay": measured_decay,
         "kbps": dict(bitrate_points),
     }

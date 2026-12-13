@@ -1039,9 +1039,11 @@ def process_videos(cfg, engine):
                     cal_fit["vmaf_slope"] = sl
                 # Bitrate decay actually measured by this search's probes
                 # (never the cold-start default: search reports those as
-                # None). Only a decay the block did not hold yet reaches
-                # the cohort, so each file counts once per settings in
-                # it, however often it is searched again.
+                # None). A reading outside the sanity range joins
+                # neither the block nor the cohort, so no pass starts
+                # refine from it. Only a decay the block did not hold
+                # yet reaches the cohort, so each file counts once per
+                # settings in it, however often it is searched again.
                 md = search_state.get("measured_decay")
                 new_decay = None
                 if isinstance(md, (int, float)) and DECAY_MIN <= md <= DECAY_MAX:
@@ -1242,27 +1244,21 @@ def process_videos(cfg, engine):
             # arrives here too low (e.g. a sample search whose offset
             # under-corrected) ships an oversized file. Each move is a
             # slope-sized jump, not a step-by-1, so it converges in 1-2
-            # encodes. Both models start from what this file measured,
-            # and fall back to the cold start only when nothing was.
-            # The slope is this pass's search's, else the block's. A
-            # resume runs no search, and a search can end without a
-            # slope (on one probe, or floor-bound), so both read the
-            # one an earlier search stored under these settings, and a
-            # pass starts as its own resume would. The decay is the
-            # search's, which is its prior when it measured none, and
-            # on a resume that same per-file or cohort prior. The
-            # clamps are the shared sanity ranges: the decay's is
-            # engine-neutral, since each engine's curve sits in a
-            # different place inside it.
-            slope_v = clamp(
-                (search_state.get("vmaf_slope") if search_state else None)
-                or vmaf_slope_prior(file_cal) or DEFAULT_VMAF_SLOPE,
-                VMAF_SLOPE_MIN, VMAF_SLOPE_MAX,
-            )
-            decay_b = clamp(
-                (search_state.get("bitrate_decay") if search_state else None)
-                or dec_prior or engine_decay,
-                DECAY_MIN, DECAY_MAX,
+            # encodes. Both models start from the file's block, on every
+            # pass, never from the search in memory. This pass's search
+            # put its fits there when it ended. A resume runs no
+            # search, and a search can end without a slope or a decay
+            # (on one probe, or floor-bound), so both find the ones an
+            # earlier search stored under these settings. A pass
+            # therefore starts as its own resume would, and a reading
+            # the block refused starts neither. A file with no decay
+            # of its own takes the cohort's, and each model falls back
+            # to the cold start only when nothing was measured. Both
+            # readers return a value inside the shared sanity ranges.
+            slope_v = vmaf_slope_prior(file_cal) or DEFAULT_VMAF_SLOPE
+            decay_b = (
+                decay_prior(file_cal, global_cal, default=engine_decay)[0]
+                or engine_decay
             )
             # VMAF jumps aim at the CENTER of the acceptance band
             # [target - tol, target + VMAF_OVERSHOOT] and round to the
@@ -1442,6 +1438,9 @@ def process_videos(cfg, engine):
                 best_q, best_vmaf = try_q, adj
 
                 # Re-fit both models from the measured full-encode points.
+                # The clamps are the shared sanity ranges: the decay's
+                # is engine-neutral, since each engine's curve sits in a
+                # different place inside it.
                 qs_v = sorted(
                     c for c, p in full_points.items()
                     if math.isfinite(p["vmaf"].get("mean", float("nan")))

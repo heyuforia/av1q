@@ -251,7 +251,8 @@ DECAY_MIN, DECAY_MAX = 0.02, 0.5
 
 
 def decay_prior(per_file_cal, global_cal, default=DEFAULT_BITRATE_DECAY):
-    """Pick the starting bitrate-decay slope for the search's floor model.
+    """Pick the starting bitrate-decay slope for the search's floor model,
+    and for the refine loop after it, on every pass.
 
     Mirrors calibration_offset: a per-file measured decay is a direct
     measurement of this file and trusted as-is; the cohort average is
@@ -288,9 +289,10 @@ def decay_prior(per_file_cal, global_cal, default=DEFAULT_BITRATE_DECAY):
 
 def vmaf_slope_prior(per_file_cal):
     """The VMAF slope a search of this file last measured under these
-    settings (per_file_cal from file_calibration), or None. It is for a
-    refine loop whose own pass measured none: a resumed file, which runs
-    no search, and a search that ended without a slope.
+    settings (per_file_cal from file_calibration), or None. The refine
+    loop starts from it on every pass: a search stores its slope in the
+    block when it ends, a resumed file runs no search, and a search can
+    end without a slope.
 
     Per file only, never a cohort average: how fast VMAF falls per
     quantizer step is a property of this source's content.
