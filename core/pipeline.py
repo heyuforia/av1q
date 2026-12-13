@@ -827,8 +827,9 @@ def process_videos(cfg, engine):
             print(f"{label('target')}VMAF {BOLD}{target:.1f}{RESET}{floor_str}")
 
             # What this file measured before, under these settings only
-            # (see file_calibration). Every per-file prior reads it, and
-            # the calibration write after the verify extends it.
+            # (see file_calibration). Every per-file prior reads it. The
+            # search's fits extend it when the search ends, and the pair
+            # after the verify.
             file_cal = file_calibration(cache, enc_tag)
 
             # Engine-cohort bitrate-decay prior for the search's floor
@@ -1025,7 +1026,41 @@ def process_videos(cfg, engine):
                     if kbps:
                         pair["kbps"] = kbps
                     cache["recommended"]["sample_pair"] = pair
+                # The search's fits join the file's block in that same
+                # write. Every pass that finds the search done runs none
+                # (a run stopped in the full encode below, the longest
+                # stage of a file, or the real run after a dry run), and
+                # its refine starts from what the block holds. The block
+                # extends file_cal, the one written under these settings;
+                # a block from other settings is replaced whole.
+                cal_fit = dict(file_cal or {})
+                sl = search_state.get("vmaf_slope")
+                if sl and VMAF_SLOPE_MIN <= sl <= VMAF_SLOPE_MAX:
+                    cal_fit["vmaf_slope"] = sl
+                # Bitrate decay actually measured by this search's probes
+                # (never the cold-start default: search reports those as
+                # None). Only a decay the block did not hold yet reaches
+                # the cohort, so each file counts once per settings in
+                # it, however often it is searched again.
+                md = search_state.get("measured_decay")
+                new_decay = None
+                if isinstance(md, (int, float)) and DECAY_MIN <= md <= DECAY_MAX:
+                    if "decay" not in cal_fit:
+                        new_decay = md
+                    cal_fit["decay"] = md
+                if cal_fit != (file_cal or {}):
+                    cal_fit["enc_tag"] = enc_tag
+                    cal_fit["t"] = time.time()
+                    file_cal = cache["calibration"] = cal_fit
                 atomic_write_json(cp, cache)
+                # The decay is read off the probes alone, so the cohort
+                # takes it here and not after the verify: the pass that
+                # reaches the verify can be one that finds the decay in
+                # the block and counts nothing. Decay is engine physics,
+                # not selection bias: every cohort shares one average.
+                if new_decay is not None:
+                    update_global_calibration(cal_root, decay=new_decay)
+                    global_cal = load_global_calibration(cal_root)
 
             if cfg["dry_run"]:
                 entry = cache["entries"].get(grid.fmt(best_q), {})
@@ -1077,31 +1112,17 @@ def process_videos(cfg, engine):
                     f"{size_kbps_suffix(dst_path(best_q), actual_kbps_now)}"
                 )
 
-            # Persist this pass's measurements BEFORE the refine loop, so
+            # Persist the verify's measurements BEFORE the refine loop, so
             # a resumed or repeated run of this file starts from them. The
-            # block extends file_cal, the one written under these
-            # settings; a block from other settings is replaced whole. A
-            # resumed file runs no search, so refine starts from the slope
-            # the file's own search stored.
+            # block extends file_cal, which holds the search's fits since
+            # the search ended. A resumed file runs no search, so refine
+            # starts from the slope the file's own search stored.
             stored_slope = None if search_state else vmaf_slope_prior(file_cal)
             cal_now = dict(file_cal or {})
-            # Measurements the block did not hold yet. Only these reach
-            # the cohort, so each file counts once per settings in it,
-            # however often it is resumed or searched again.
+            # The pair's halves the block did not hold yet. Only these
+            # reach the cohort, so each file counts once per settings in
+            # it, however often it is resumed or searched again.
             new = {}
-
-            if search_state:
-                sl = search_state.get("vmaf_slope")
-                if sl and VMAF_SLOPE_MIN <= sl <= VMAF_SLOPE_MAX:
-                    cal_now["vmaf_slope"] = sl
-                # Bitrate decay actually measured by this search's probes
-                # (never the cold-start default: search reports those as
-                # None).
-                md = search_state.get("measured_decay")
-                if isinstance(md, (int, float)) and DECAY_MIN <= md <= DECAY_MAX:
-                    if "decay" not in cal_now:
-                        new["decay"] = md
-                    cal_now["decay"] = md
 
             # The sample→full pair, at the search's answer: the sample
             # half the search recorded there (sample_pair), the full half
@@ -1198,22 +1219,19 @@ def process_videos(cfg, engine):
                 cache["calibration"] = cal_now
                 atomic_write_json(cp, cache)
 
-            # Roll the new measurements into the cohort so later files
-            # start from an informed prior. (Each engine has its own
-            # cohort file; different encoders must never share
-            # calibration.) The offset and ratio go into the cohort of
-            # the sampling mode and plan the pair was measured under:
-            # mixing representative (evenly-spaced) measurements into the
-            # scene cohort would dilute the selection bias it exists to
+            # Roll the new halves into the cohort so later files start
+            # from an informed prior. (Each engine has its own cohort
+            # file; different encoders must never share calibration.)
+            # The offset and ratio go into the cohort of the sampling
+            # mode and plan the pair was measured under: mixing
+            # representative (evenly-spaced) measurements into the scene
+            # cohort would dilute the selection bias it exists to
             # measure and mis-aim every scene-sampled file after them.
-            # Decay is engine physics, not selection bias: every cohort
-            # shares one average.
             if new:
                 update_global_calibration(
                     cal_root,
                     vmaf_offset=new.get("vmaf_offset"),
                     ratio=new.get("ratio"),
-                    decay=new.get("decay"),
                     **pair_mode,
                 )
                 global_cal = load_global_calibration(cal_root)
