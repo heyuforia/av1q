@@ -49,7 +49,8 @@ from .crop import (
     crop_scan_cfg, crop_token, detect_crop_for_file, load_crop_sidecar,
     read_crop_sidecar, sidecar_crop, sidecar_path,
 )
-from .probe import probe_video, res_tier
+from .fit import frame_facts
+from .probe import picture_timing, probe_video, res_tier
 from .sampling import (
     choose_samples, complexity_bias, complexity_bias_margin, extract_samples,
     sample_identity, sampling_plan,
@@ -338,8 +339,11 @@ def process_videos(cfg, engine):
             # verify, and refine all route through here so every score
             # lands in (and reuses) the same frozen cache layout.
             def measure(ref, dist, q, tag=None):
+                # A tagged measurement is a sample probe's, whose
+                # reference is the search source (see sample_meta).
                 return core_vmaf.vmaf_cached(
-                    ref, dist, meta, q, cache, cp, tag=tag,
+                    ref, dist, sample_meta if tag else meta, q, cache, cp,
+                    tag=tag,
                     threads=vmaf_threads, log_dir=root_cache,
                     key_base=engine.vmaf_key_base, q_key=grid.fmt(q),
                 )
@@ -704,6 +708,10 @@ def process_videos(cfg, engine):
                 )
 
             sample_clips = sample_src = sample_id = sample_at_best = None
+            # The file's facts as the sample chains read them: the same,
+            # except that the frame they fit to is the search source's
+            # own (see where it is made).
+            sample_meta = meta
             # What the sample search aimed with, for the pair log
             # (record_sample_pair). It rides in the search's sample_pair
             # record, where a resumed pass, which never sampled, reads it
@@ -758,6 +766,16 @@ def process_videos(cfg, engine):
                         print(f"{label('fallback')}Extraction failed, using full encode")
                     else:
                         sample_id = sample_identity(sample_src)
+                        # The frame the sample chains fit to (core.fit)
+                        # is the search source's own first picture,
+                        # never the file's: it opens on whichever clip
+                        # comes first, a stream copy does not keep a
+                        # rotation on every ffmpeg build, and essential's
+                        # clean sample is coded in another pixel format.
+                        sample_meta = {
+                            **meta,
+                            **frame_facts(picture_timing(sample_src)),
+                        }
             elif existing_q is None:
                 print(f"{label('short')}≤{mini_min:.0f}s, full VMAF")
 
@@ -792,7 +810,7 @@ def process_videos(cfg, engine):
                     return d
                 t0 = time.time()
                 core_chunks.encode_probe(
-                    engine, sample_src, d, meta, q, cfg, sample_s,
+                    engine, sample_src, d, sample_meta, q, cfg, sample_s,
                     show_progress=True,
                 )
                 t_enc += time.time() - t0

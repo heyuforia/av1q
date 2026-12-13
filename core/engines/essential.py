@@ -13,9 +13,8 @@ import subprocess
 
 from .. import chunks, segments
 from ..crop import crop_token
-from ..probe import (
-    content_light_str, is_vfr, picture_timing, svt_mastering_display,
-)
+from ..fit import fit_filter, fit_input
+from ..probe import content_light_str, is_vfr, svt_mastering_display
 from ..sampling import clean_sample_source
 from ..sharpen import sharpen_filter, sharpen_token
 from ..tools import ffmpeg_exe, find_encoder
@@ -190,8 +189,8 @@ def _proc_tail(text, n=40):
 
 
 def _rate(meta):
-    """The feed's frame rate (EssentialEngine.prepare_meta) as (num, den),
-    or None when ffmpeg has no guess for the stream."""
+    """The feed's frame rate (Engine.prepare_meta) as (num, den), or
+    None when ffmpeg has no guess for the stream."""
     rate = meta.get("picture_rate")
     if not rate:
         return None
@@ -259,6 +258,12 @@ def _feed_cmd(source, meta, piece, full):
     continuous feed once, and a piece with fewer frames than its slots
     (a keyframe that did not decode) is short, never shifted.
 
+    Every feed opens on the fit (fit_input, fit_filter), so the crop,
+    the sharpening and the fps filter get one frame size and the graph
+    is never rebuilt under them. It also states the size of the Y4M
+    header: a piece that starts inside a stretch of another size would
+    otherwise write its header, and so its whole IVF, at that size.
+
     -nostdin: a piece is trusted on exit 0, and ffmpeg's interactive
     'q' would end the feed early at exit 0.
     """
@@ -266,8 +271,8 @@ def _feed_cmd(source, meta, piece, full):
            "-nostdin"]
     if piece is not None and piece.seek is not None:
         cmd += ["-ss", segments.us_ts(piece.seek)]
-    cmd += ["-i", str(source), "-map", "0:v:0"]
-    vf = []
+    cmd += [*fit_input(meta), "-i", str(source), "-map", "0:v:0"]
+    vf = [fit_filter(meta)] if fit_filter(meta) else []
     if meta.get("crop"):
         vf.append(f"crop={meta['crop']}")
     if sharpen_filter(meta):
@@ -583,20 +588,6 @@ class EssentialEngine(Engine):
         if is_vfr(source, meta):
             return "VFR source — not pipeable as Y4M, use av1q.py for this file"
         return None
-
-    def prepare_meta(self, source, meta, cfg):
-        # Read once per file, used by every full encode of it: the Y4M
-        # pipe carries no timestamps, so the feed's rate and the
-        # picture's start against the audio (restored at the mux) come
-        # from ffmpeg's own decode of the source. Raises when the source
-        # decodes no frame, which no encode of it could survive either.
-        timing = picture_timing(source)
-        meta["picture_start"] = timing["start"]
-        meta["picture_start_pts"] = timing["start_pts"]
-        meta["picture_rate"] = timing["rate"]
-        # The HDR10 static metadata build_color_args restates. A failed
-        # read raises too: the pipe carries no copy of its own.
-        return super().prepare_meta(source, meta, cfg)
 
     def prep_sample(self, concat, meta, cfg):
         # The raw concat is only an intermediate here — the search runs

@@ -12,6 +12,7 @@ import threading
 from .. import chunks, segments
 from ..constants import FALLBACK_MAXRATE, MAXRATE_FACTOR
 from ..crop import crop_token
+from ..fit import fit_filter, fit_input
 from ..probe import (
     content_light_str, high_bit_depth, res_tier, svt_mastering_display,
 )
@@ -56,9 +57,9 @@ def _pix(meta, cfg):
 
 def _video_args(meta, cq, cfg, trim=None):
     """The encode's output options for the picture at `cq`: map, filters
-    (trim first, then crop, then any sharpening), pixel format and the
-    encoder's settings.
-    trim is a trim filter keeping one piece's span, or None."""
+    (the fit first, whose input options the caller adds with fit_input,
+    then trim, crop and any sharpening), pixel format and the encoder's
+    settings. trim is a trim filter keeping one piece's span, or None."""
     color_args = []
     if meta["cp"] and meta["ct"]:
         color_args += ["-color_primaries", meta["cp"], "-color_trc", meta["ct"]]
@@ -110,7 +111,13 @@ def _video_args(meta, cq, cfg, trim=None):
     if meta.get("cll"):
         svt_params += f":content-light={content_light_str(meta['cll'])}"
 
-    vf = [trim] if trim else []
+    # The fit first: only its filters take a frame of another size. It
+    # also states the output's size, which ffmpeg otherwise takes from
+    # the first frame an encode decodes, so a piece that starts inside
+    # a stretch of another size would come out at that size.
+    vf = [fit_filter(meta)] if fit_filter(meta) else []
+    if trim:
+        vf.append(trim)
     if meta.get("crop"):
         vf.append(f"crop={meta['crop']}")
     if sharpen_filter(meta):
@@ -169,7 +176,8 @@ def encode_av1(source, dest, meta, cq, cfg, show_progress=False,
     _temp_files.add(tmp)
     _run_ffmpeg_job([
         ffmpeg_exe(), "-y", "-hide_banner", "-v", "error", "-nostats",
-        "-nostdin", "-i", str(source), *_video_args(meta, cq, cfg),
+        "-nostdin", *fit_input(meta), "-i", str(source),
+        *_video_args(meta, cq, cfg),
         "-progress", "pipe:1", str(tmp),
     ], job or chunks.Job(0.0), 0.0)
     tmp.replace(dest)
@@ -197,7 +205,7 @@ def encode_chunk_av1(source, out, meta, cq, cfg, piece, job):
     So a keyframe opens its own piece and closes the one before, whatever
     the rounding.
     """
-    in_args = ["-i", str(source)]
+    in_args = [*fit_input(meta), "-i", str(source)]
     ts_args = []
     trim = None
     base_s = 0.0

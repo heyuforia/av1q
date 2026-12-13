@@ -13,7 +13,8 @@ from .constants import (
     MINI_SAMPLE_DURATION, MINI_SAMPLE_MIN_RATIO, SAMPLE_COUNT_MAX,
     SAMPLE_MIN_RATIO, SAMPLE_SCALE_K, SAMPLE_SCALE_REF,
 )
-from .probe import high_bit_depth
+from .fit import fit_filter, fit_input, frame_facts
+from .probe import high_bit_depth, picture_timing
 from .tools import ffmpeg_exe
 from .ui import BOLD, DIM, MIDDOT, RED, RESET, label
 from .util import _temp_files, clamp, run_cmd
@@ -580,6 +581,12 @@ def clean_sample_source(concat, meta, cfg):
     lossless) gives the feed and the reference the exact same frame
     sequence. av1q never needs this: its encoder runs inside ffmpeg and
     takes the concat's frames as stored, with no CFR feed between.
+
+    The pass opens on the fit to the concat's own first frame, read
+    here and not taken from meta: the concat opens on whichever clip
+    comes first, and a stream copy does not keep a rotation on every
+    ffmpeg build. Left to itself, x264 would get the clips of another
+    size stretched to the first one's.
     """
     clean = concat.with_name(concat.stem + "_clean.mkv")
     if clean.exists() and clean.stat().st_size > 0:
@@ -593,9 +600,7 @@ def clean_sample_source(concat, meta, cfg):
         if meta["hdr"] or high_bit_depth(meta["pix_fmt"])
         else "yuv420p"
     )
-    cmd = [
-        ffmpeg_exe(), "-y", "-hide_banner", "-v", "error",
-        "-i", str(concat), "-map", "0:v:0",
+    out_args = [
         "-fps_mode", "cfr",
         "-c:v", "libx264", "-preset", "veryfast", "-qp", "0",
         "-pix_fmt", pix,
@@ -604,15 +609,23 @@ def clean_sample_source(concat, meta, cfg):
     # tags (measure_vmaf fills in only those the source itself lacks),
     # so they must survive the lossless re-encode.
     if meta.get("cp") and meta.get("ct"):
-        cmd += ["-color_primaries", meta["cp"], "-color_trc", meta["ct"]]
+        out_args += ["-color_primaries", meta["cp"], "-color_trc", meta["ct"]]
         if meta.get("cs"):
-            cmd += ["-colorspace", meta["cs"]]
+            out_args += ["-colorspace", meta["cs"]]
     if meta.get("cr"):
-        cmd += ["-color_range", meta["cr"]]
-    cmd.append(str(tmp))
+        out_args += ["-color_range", meta["cr"]]
 
     try:
-        run_cmd(cmd)
+        # A concat that decodes no frame fails the pass at this read,
+        # as it would at the encode.
+        frame = frame_facts(picture_timing(concat))
+        fit = fit_filter(frame)
+        run_cmd([
+            ffmpeg_exe(), "-y", "-hide_banner", "-v", "error",
+            *fit_input(frame), "-i", str(concat), "-map", "0:v:0",
+            *(["-vf", fit] if fit else []),
+            *out_args, str(tmp),
+        ])
         if not tmp.exists() or tmp.stat().st_size == 0:
             raise RuntimeError("empty output")
         if clean.exists():

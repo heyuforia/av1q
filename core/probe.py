@@ -428,12 +428,16 @@ _SHOWINFO_CONFIG = re.compile(
     r"config in time_base: (\d+)/(\d+), frame_rate: (\d+)/(\d+)"
 )
 _SHOWINFO_FIRST = re.compile(r"\bn:\s*0\s+pts:\s*(-?\d+|NOPTS)")
+_SHOWINFO_FRAME = re.compile(
+    r"\bn:\s*0\s+pts:.*?\bfmt:(\S+).*?\bs:(\d+)x(\d+)"
+)
+_SHOWINFO_MATRIX = re.compile(r"\bcolor_space:(\S+)")
 
 
 def picture_timing(filepath):
     """How ffmpeg itself decodes v:0, read off its first decoded frame.
 
-    Returns {"start", "start_pts", "rate"}:
+    Returns {"start", "start_pts", "rate", "size", "fmt", "matrix"}:
       start      seconds from the container start to the first frame the
                  decoder outputs, on the timeline every ffmpeg run here
                  uses. Not the stream's stated start time: a capture whose
@@ -447,8 +451,18 @@ def picture_timing(filepath):
                  r_frame_rate: an interlaced H.264 stream states its field
                  rate there, and ffmpeg corrects it to the frame rate from
                  the codec.
+      size       that frame's (width, height) as a filter chain gets it,
+                 or None when the line does not state it. Not the
+                 stream's stated size: ffmpeg turns a picture that
+                 carries a rotation upright ahead of every filter, and
+                 the header states it as stored.
+      fmt        that frame's pixel format by ffmpeg's name for it, or
+                 None with the size.
+      matrix     that frame's color matrix by ffmpeg's name for it,
+                 'unknown' for a frame that states none, or None when
+                 showinfo's color line for the frame is not there.
 
-    showinfo's config line and first frame line carry both facts, and
+    showinfo's config line and first frame line carry these facts, and
     -frames:v 1 stops the decode there. Raises RuntimeError when ffmpeg
     fails or decodes no frame.
     """
@@ -468,7 +482,15 @@ def picture_timing(filepath):
     if pts is not None and tb_den:
         start = max(0.0, pts * tb_num / tb_den)
     rate = f"{fr_num}/{fr_den}" if fr_num > 0 and fr_den > 0 else None
-    return {"start": start, "start_pts": pts, "rate": rate}
+    frame = _SHOWINFO_FRAME.search(err)
+    # showinfo prints a frame's color line after the frame's own line.
+    matrix = _SHOWINFO_MATRIX.search(err, frame.end()) if frame else None
+    return {
+        "start": start, "start_pts": pts, "rate": rate,
+        "size": (int(frame.group(2)), int(frame.group(3))) if frame else None,
+        "fmt": frame.group(1) if frame else None,
+        "matrix": matrix.group(1) if matrix else None,
+    }
 
 
 # A frame interval this far off the median is irregular. Container

@@ -7,6 +7,7 @@ import math
 import subprocess
 import time
 
+from .fit import fit_filter, fit_input
 from .probe import (
     UNTAGGED, detect_hwaccel, get_fps, hw_decode_unsafe, res_tier,
 )
@@ -108,16 +109,22 @@ def measure_vmaf(ref, dist, meta, subsample, threads, cache_dir):
     fps = None if index_pair else get_fps(dist)
 
     def build_chain(is_ref):
-        # Crop and sharpening apply only to the ref chain: dist was encoded
-        # from the cropped, sharpened picture. Cropping it again here would
-        # shave off real picture content and silently tank VMAF.
+        # The fit, crop and sharpening apply only to the ref chain: dist
+        # was encoded from the fitted, cropped, sharpened picture.
+        # Cropping it again here would shave off real picture content and
+        # silently tank VMAF.
+        #
+        # The fit first, as in the encoder's feed. A rebuilt graph is a
+        # new libvmaf that writes its log over the old one's, so the
+        # score would cover only the frames after the last size change.
+        f = [fit_filter(meta)] if is_ref and fit_filter(meta) else []
         if index_pair:
             # Identical re-stamp on both chains -> framesync pairs 1:1
             # by index. The rate constant is arbitrary (VMAF scores
             # per frame; nothing is temporally resampled).
-            f = ["settb=AVTB", "setpts=N/(25*TB)"]
+            f += ["settb=AVTB", "setpts=N/(25*TB)"]
         else:
-            f = ["setpts=PTS-STARTPTS"]  # normalize MP4 edit lists
+            f.append("setpts=PTS-STARTPTS")  # normalize MP4 edit lists
             if fps:
                 f.append(f"fps={fps}")
         if is_ref and meta.get("crop"):
@@ -191,7 +198,7 @@ def measure_vmaf(ref, dist, meta, subsample, threads, cache_dir):
             cmd += ["-v", "error", "-hide_banner"]
             if accel:
                 cmd += ["-hwaccel", accel]
-            cmd += ["-i", str(ref)]
+            cmd += [*fit_input(meta), "-i", str(ref)]
             if accel:
                 cmd += ["-hwaccel", accel]
             cmd += ["-i", str(dist)]

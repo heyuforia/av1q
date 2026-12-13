@@ -9,7 +9,8 @@ written before and after the package split must stay interchangeable.
 """
 
 from ..constants import DEFAULT_BITRATE_DECAY
-from ..probe import probe_hdr_metadata
+from ..fit import frame_facts
+from ..probe import picture_timing, probe_hdr_metadata
 from ..segments import mux_states_hdr10
 
 
@@ -150,7 +151,19 @@ class Engine:
         """Source facts read once per file, before any encode of it.
         Returns the note the file's hdr line prints, or None for none.
 
-        Default: the HDR10 static metadata (meta["mastering"] and
+        Default, first: how ffmpeg itself decodes the picture, from one
+        decode of its first frame (picture_timing), as
+        meta["picture_start"], ["picture_start_pts"], ["picture_rate"]
+        and the frame every chain fits the picture to (core.fit): its
+        ["picture_size"], ["picture_fmt"] and ["picture_matrix"]. The
+        start and the rate are what an engine whose encoder is fed
+        through a pipe needs: the pipe carries no timestamps, so the
+        feed's rate and the picture's start against the audio, restored
+        at the mux, come from here.
+        Raises when the source decodes no frame, which no encode of it
+        could survive either.
+
+        Then the HDR10 static metadata (meta["mastering"] and
         meta["cll"], None when absent, in probe_hdr_metadata's form),
         which every engine states to its encoder itself, and the final
         mux to the container. No encoder finds it alone: the Y4M pipe
@@ -158,6 +171,11 @@ class Engine:
         decoded frame carries. A failed read raises, stopping the file,
         unless the engine has hdr10_passthrough to fall back on. An
         engine that reads more calls this too."""
+        timing = picture_timing(source)
+        meta["picture_start"] = timing["start"]
+        meta["picture_start_pts"] = timing["start_pts"]
+        meta["picture_rate"] = timing["rate"]
+        meta.update(frame_facts(timing))
         meta["mastering"] = meta["cll"] = None
         if not meta["hdr"]:
             return None

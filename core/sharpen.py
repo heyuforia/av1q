@@ -31,7 +31,8 @@ def sharpen_token(strength):
 
 def sharpen_filter(meta):
     """The cas filter for this file's picture, or None when off. Every
-    chain places it right after the crop: the bars are never sharpened,
-    and the encoder and the VMAF reference see one operation."""
+    chain places it right after the crop: the bars the crop cuts are
+    never sharpened, and the encoder and the VMAF reference see one
+    operation."""
     strength = meta.get("sharpen")
     return f"cas=strength={strength:g}" if strength else None
