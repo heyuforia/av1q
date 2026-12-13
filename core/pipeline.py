@@ -147,13 +147,20 @@ def process_videos(cfg, engine):
     notes += engine.launch_notes(cfg)
     # A scoring build under tools/ is there on purpose, so the run says
     # which way its scores are computed: nothing else on screen shows it,
-    # and a build the card cannot run would otherwise go unnoticed.
+    # and a build the card cannot run, or one made without a filter the
+    # measurement names, would otherwise go unnoticed.
     if force_q is None and find_vmaf_cuda_optional():
-        notes.append(
-            "vmaf: scored on the GPU" if core_vmaf.cuda_scorer()
-            else "vmaf: the GPU scoring build cannot run here,"
-                 " scored on the CPU"
-        )
+        if core_vmaf.cuda_scorer():
+            notes.append("vmaf: scored on the GPU")
+        elif core_vmaf.cuda_missing_filters():
+            notes.append(
+                "vmaf: the GPU scoring build was built without"
+                f" {', '.join(core_vmaf.cuda_missing_filters())},"
+                " scored on the CPU"
+            )
+        else:
+            notes.append("vmaf: the GPU scoring build cannot run here,"
+                         " scored on the CPU")
     # More than one encoder at once is a choice of this machine's size
     # (or --workers), invisible otherwise.
     if cfg["resume_encodes"] and cfg["workers"] > 1:

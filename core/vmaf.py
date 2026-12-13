@@ -12,14 +12,17 @@ from .probe import (
     UNTAGGED, detect_hwaccel, get_fps, hw_decode_unsafe, res_tier,
 )
 from .sharpen import sharpen_filter
-from .tools import ffmpeg_exe, ffprobe_exe, find_vmaf_cuda_optional
+from .tools import (
+    ffmpeg_exe, ffprobe_exe, find_vmaf_cuda_optional,
+    missing_ffmpeg_components,
+)
 from .ui import DIM, RED, RESET
 from .util import (
     _temp_files, atomic_write_json, escape_filter_path, make_temp_log, run_cmd,
     suppress_win_error_dialog,
 )
 
-_cuda_scorer = False  # False = not probed yet; None = probed, unusable
+_cuda_probe = None  # memo: (scoring command or None, filters it lacks)
 
 # One named CUDA device for both uploads. libvmaf_cuda copies its two
 # inputs inside the CUDA context of the first and checks nothing about
@@ -28,27 +31,50 @@ _cuda_scorer = False  # False = not probed yet; None = probed, unusable
 # from two.
 _CUDA_DEVICE = ["-init_hw_device", "cuda=gpu", "-filter_hw_device", "gpu"]
 
+# Every filter a GPU measurement can name: the fit, the frame pairing,
+# the crop, the sharpening, the HDR tonemap, the upload and the scoring,
+# and `color`, the picture the scoring probe generates. The pinned
+# scoring build is made with these filters and few others, so a name
+# added here needs a new build that carries it before the pin serves
+# it.
+_CUDA_FILTERS = (
+    "scale", "pad", "format", "settb", "setpts", "fps", "crop", "cas",
+    "setparams", "zscale", "tonemap", "hwupload", "libvmaf_cuda", "color",
+)
 
-def cuda_scorer():
-    """The scoring build's command (find_vmaf_cuda_optional) when it can
-    score on this machine's card, else None. Cached after first call.
 
-    Asked of a real run, as detect_hwaccel asks its decoder: two
-    generated pictures uploaded and scored. The build's filter list
-    cannot answer, because it names libvmaf_cuda just the same on a
+def _probe_cuda():
+    """(the scoring build's command when it can score on this machine's
+    card, else None; the names of _CUDA_FILTERS the build lacks). Asked
+    once, of the build find_vmaf_cuda_optional gives; no build is
+    (None, ()).
+
+    Two questions, both asked of the build itself. First its filter
+    list: the run below names three filters, so a build without another
+    one a real chain holds would pass it and then fail every
+    measurement. Then a real run, as detect_hwaccel asks its decoder:
+    two generated pictures uploaded and scored. The filter list cannot
+    answer that one, because it names libvmaf_cuda just the same on a
     machine with no NVIDIA card or with a driver the build cannot use.
     """
-    global _cuda_scorer
-    if _cuda_scorer is False:
-        _cuda_scorer = None
+    global _cuda_probe
+    if _cuda_probe is None:
+        _cuda_probe = (None, ())
         exe = find_vmaf_cuda_optional()
         if exe:
             picture = ["-f", "lavfi", "-i", "color=s=640x360:d=0.2"]
             try:
-                # -nostdin: a 'q' typed in the window would end the run
-                # at exit 0 with nothing scored, and a 'c' would hold it
-                # to the timeout.
+                # A build that cannot start must read as unusable, never
+                # hold the launch on a Windows crash box.
                 with suppress_win_error_dialog():
+                    lacks = missing_ffmpeg_components(
+                        filters=_CUDA_FILTERS, exe=str(exe))
+                    if lacks:
+                        _cuda_probe = (None, tuple(lacks))
+                        return _cuda_probe
+                    # -nostdin: a 'q' typed in the window would end the
+                    # run at exit 0 with nothing scored, and a 'c' would
+                    # hold it to the timeout.
                     r = subprocess.run(
                         [str(exe), *_CUDA_DEVICE, "-v", "error",
                          "-hide_banner", "-nostdin", *picture, *picture,
@@ -61,10 +87,23 @@ def cuda_scorer():
                         timeout=60,
                     )
                 if r.returncode == 0:
-                    _cuda_scorer = str(exe)
-            except (subprocess.TimeoutExpired, OSError):
+                    _cuda_probe = (str(exe), ())
+            except (subprocess.TimeoutExpired, OSError, RuntimeError):
                 pass
-    return _cuda_scorer
+    return _cuda_probe
+
+
+def cuda_scorer():
+    """The scoring build's command when it can score on this machine's
+    card, else None (_probe_cuda)."""
+    return _probe_cuda()[0]
+
+
+def cuda_missing_filters():
+    """The filters a GPU measurement can name that the scoring build
+    was built without. Empty when it has them all, and when there is
+    no build (_probe_cuda)."""
+    return _probe_cuda()[1]
 
 
 def _sw_decode_only(path):
@@ -234,9 +273,11 @@ def measure_vmaf(ref, dist, meta, subsample, threads, cache_dir):
             if r.returncode == 0:
                 break
             if gpu:
+                # The first line: ffmpeg names the cause there, and its
+                # last lines say only that the run failed.
                 gpu_error = (
                     (r.stderr or "").strip().splitlines() or [""]
-                )[-1] or f"exit {r.returncode}"
+                )[0] or f"exit {r.returncode}"
         else:
             tail = "\n".join((r.stderr or "").splitlines()[-80:])
             raise RuntimeError(f"VMAF ffmpeg failed (exit {r.returncode})\n{tail}")

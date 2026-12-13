@@ -30,11 +30,11 @@ _ff_options = None  # memo: option names the resolved ffmpeg takes
 # No official ffmpeg build carries the libvmaf_cuda filter. This one is
 # built for av1q from the official sources, Windows only: one static
 # program that needs nothing beyond the NVIDIA driver.
-_VMAF_CUDA_VERSION = "9.1-r1"
+_VMAF_CUDA_VERSION = "9.1-r2"
 _VMAF_CUDA_URL = ("https://github.com/heyuforia/av1q-gpu-vmaf/releases/"
                   "download/{version}/ffmpeg-vmaf-cuda-{version}-win64.zip")
 _VMAF_CUDA_SHA256 = (
-    "691e768ea3e271b4746d9318244a7f3099750b35ee0577e6b3eec8b477d6ffc0")
+    "720c2c536d2e308dd297b51973b60215ee0f736d7e4b1d61d54e187a1e950b47")
 _ENCODER_VERSION = "4.3.1-fgs_hotfix"
 _ENCODER_RELEASE = ("https://github.com/nekotrix/SVT-AV1-Essential/"
                     f"releases/tag/v{_ENCODER_VERSION}-Essential")
@@ -148,16 +148,17 @@ def have_ffmpeg():
     return all(os.path.isabs(c) or shutil.which(c) for c in _resolve_ff())
 
 
-def missing_ffmpeg_components(encoders=(), filters=()):
-    """Names among `encoders` / `filters` that the resolved ffmpeg build
-    lacks, asked of the binary itself (-encoders and -filters list what
-    was compiled in; each row is flags, name, description). Raises like
-    run_cmd when ffmpeg cannot be executed at all."""
+def missing_ffmpeg_components(encoders=(), filters=(), exe=None):
+    """Names among `encoders` / `filters` that an ffmpeg build lacks:
+    the resolved build, or the build `exe` when one is named. Asked of
+    the binary itself (-encoders and -filters list what was compiled
+    in; each row is flags, name, description). Raises like run_cmd when
+    the build cannot be executed at all."""
     missing = []
     for flag, wanted in (("-encoders", encoders), ("-filters", filters)):
         if not wanted:
             continue
-        out = run_cmd([ffmpeg_exe(), "-hide_banner", flag]).stdout
+        out = run_cmd([exe or ffmpeg_exe(), "-hide_banner", flag]).stdout
         present = set()
         for line in out.splitlines():
             parts = line.split()
