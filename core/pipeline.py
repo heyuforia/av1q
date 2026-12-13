@@ -39,7 +39,7 @@ from .calibrate import (
     scene_offset_center, update_global_calibration, vmaf_slope_prior,
 )
 from .constants import (
-    BITRATE_BAND, COMPLEXITY_MARGIN_FLOOR, DEFAULT_VMAF_SLOPE,
+    BITRATE_BAND, COMPLEXITY_MARGIN_FLOOR, DECAY_MIN_SPAN, DEFAULT_VMAF_SLOPE,
     ENDGAME_SNAP_GAIN, EVEN_SAMPLE_MARGIN, INTRA_ONLY_CODECS, MIN_BITRATE_KBPS,
     MINI_SAMPLE_COUNT, MINI_SAMPLE_DURATION, MINI_SAMPLE_MIN_RATIO,
     TARGET_VMAF_BY_RES, VIDEO_EXTENSIONS, VMAF_OVERSHOOT, VMAF_SLOPE_MAX,
@@ -1441,7 +1441,9 @@ def process_videos(cfg, engine):
                 # Re-fit both models from the measured full-encode points.
                 # The clamps are the shared sanity ranges: the decay's
                 # is engine-neutral, since each engine's curve sits in a
-                # different place inside it.
+                # different place inside it. The decay is read only off
+                # two encodes at least DECAY_MIN_SPAN apart, as in the
+                # search: closer ones keep the decay this pass has.
                 qs_v = sorted(
                     c for c, p in full_points.items()
                     if math.isfinite(p["vmaf"].get("mean", float("nan")))
@@ -1453,7 +1455,7 @@ def process_videos(cfg, engine):
                     if m > 0:
                         slope_v = clamp(m, VMAF_SLOPE_MIN, VMAF_SLOPE_MAX)
                 qs_b = sorted(c for c, p in full_points.items() if p["kbps"])
-                if len(qs_b) >= 2:
+                if len(qs_b) >= 2 and qs_b[-1] - qs_b[0] >= DECAY_MIN_SPAN:
                     c1b, c2b = qs_b[0], qs_b[-1]
                     b1, b2 = full_points[c1b]["kbps"], full_points[c2b]["kbps"]
                     if b1 > 0 and b2 > 0:

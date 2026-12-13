@@ -214,6 +214,18 @@ SCENE_OFFSET_PRIOR = -0.75
 # blending Essential's cohort toward it taxed that engine's early files.
 DEFAULT_BITRATE_DECAY = math.log(2) / 6
 
+# Least quantizer distance between the two encodes a bitrate decay is
+# read off, in the search's floor model and in the refine loop's refit.
+# An encoder's rate curve is not smooth from one quantizer index to the
+# next, and SVT-AV1-Essential's quarter step is one index. On two real
+# sources through that engine, encodes a quarter step apart differed by
+# 0.3% to 2.7% in bitrate where the curve gives 1.4%, so the decay read
+# off two neighbours ran from 0.2 to 1.9 times the true one, and under
+# DECAY_MIN at its lowest. One whole step apart the reading stayed
+# within 0.8 to 1.2 times. av1q's integer grid never holds two points
+# closer than this, so nothing changes there.
+DECAY_MIN_SPAN = 1.0
+
 # Cold-start VMAF points per quantizer step, before two probes have
 # measured the local slope. It only sizes the first jump: the search
 # refits from every probe pair, and a bound landing sized by this guess

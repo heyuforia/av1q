@@ -16,7 +16,7 @@ import time
 
 from .bitrate import effective_sample_floor, measured_kbps
 from .constants import (
-    BITRATE_BAND, DEFAULT_VMAF_SLOPE, ENDGAME_SNAP_GAIN,
+    BITRATE_BAND, DECAY_MIN_SPAN, DEFAULT_VMAF_SLOPE, ENDGAME_SNAP_GAIN,
     FLOOR_BOUND_KBPS_RATIO, FLOOR_BOUND_VMAF_MARGIN, INTRA_ONLY_CODECS,
     MIN_BITRATE_KBPS, VMAF_OVERSHOOT, VMAF_SLOPE_MAX, VMAF_SLOPE_MIN,
 )
@@ -147,11 +147,11 @@ def search(source, meta, target, enc_func, cfg, engine,
     floor_cap = max_q
     bitrate_points = {}
 
-    # Fallback d(log kbps)/dQ before two probes have measured the local
-    # slope: the engine cohort's learned decay when the caller supplies
-    # one (calibrate.decay_prior), else this engine's own cold start (how
-    # its quantizer scale maps to bitrate is encoder physics, not a
-    # shared constant).
+    # Fallback d(log kbps)/dQ while local_decay has no reading of the
+    # local slope: the engine cohort's learned decay when the caller
+    # supplies one (calibrate.decay_prior), else this engine's own cold
+    # start (how its quantizer scale maps to bitrate is encoder physics,
+    # not a shared constant).
     default_decay = engine.default_decay
     if decay_prior and 0 < decay_prior < 1:
         default_decay = decay_prior
@@ -190,17 +190,26 @@ def search(source, meta, target, enc_func, cfg, engine,
         )
 
     def local_decay(target_kbps):
-        """Bitrate decay d(log kbps)/dQ from the two tested points nearest
-        target_kbps in log distance. None with <2 points or non-monotone
-        data (caller falls back to default_decay).
+        """Bitrate decay d(log kbps)/dQ near target_kbps: the secant
+        through the tested point nearest it in log distance and the
+        nearest other one at least DECAY_MIN_SPAN quantizers from that
+        point. Two points closer than that read the encoder's own bumps,
+        not the curve. None with no such pair or non-monotone data
+        (caller falls back to default_decay).
         """
         if len(bitrate_points) < 2 or target_kbps <= 0:
             return None
         near = sorted(
             bitrate_points,
             key=lambda c: abs(math.log(bitrate_points[c] / target_kbps)),
-        )[:2]
-        c1, c2 = sorted(near)
+        )
+        ref = near[0]
+        far = next(
+            (c for c in near[1:] if abs(c - ref) >= DECAY_MIN_SPAN), None
+        )
+        if far is None:
+            return None
+        c1, c2 = sorted((ref, far))
         b1, b2 = bitrate_points[c1], bitrate_points[c2]
         if b1 <= 0 or b2 <= 0 or b1 == b2:
             return None
@@ -220,13 +229,14 @@ def search(source, meta, target, enc_func, cfg, engine,
 
         With points on both sides of the target, inverse quadratic
         interpolation through the three nearest (trusted only inside the
-        bracket, per Brent); otherwise a secant through the two nearest;
-        a single point extrapolates with the default decay. When three or
-        more points all sit ABOVE the target (no bracket yet), the secant
-        undershoots every time for the convexity reason above — there the
-        hyperbolic fit through the three nearest points extends the
-        estimate, capped at one extra secant-jump so a noisy fit can't
-        sail far past the target.
+        bracket, per Brent); otherwise a secant from the nearest point at
+        the local decay, or at the default decay while local_decay has no
+        reading (a single point, or no pair far enough apart). When three
+        or more points all sit ABOVE the target (no bracket yet), the
+        secant undershoots every time for the convexity reason above —
+        there the hyperbolic fit through the three nearest points extends
+        the estimate, capped at one extra secant-jump so a noisy fit
+        can't sail far past the target.
         """
         above = [c for c in bitrate_points if bitrate_points[c] >= target_kbps]
         below = [c for c in bitrate_points if bitrate_points[c] < target_kbps]
@@ -648,7 +658,7 @@ def search(source, meta, target, enc_func, cfg, engine,
         vmaf_time += time.time() - t0
 
     # The fits for the caller's calibration, where its refine loop reads
-    # them. Decay is fitted from the points nearest the floor, the regime
+    # them. Decay is read at the point nearest the floor, the regime
     # where the refine loop uses it. Neither value falls back to its
     # cold-start guess, so the caller never rolls a guess into the
     # calibration. The decay is the raw reading: the caller owns its
