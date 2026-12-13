@@ -165,8 +165,11 @@ def detect_crop_window(source, start, duration, limit, round_to, cache_dir):
         # selection takes the LARGEST video stream, and detecting bars
         # on a second video track would write a sidecar whose crop
         # belongs to a different picture than the one encoded.
+        #
+        # -nostdin: ffmpeg's interactive 'q' would end the window early
+        # at exit 0, and its box would cover the first frames only.
         cmd = [
-            ffmpeg_exe(), "-hide_banner", "-v", "error",
+            ffmpeg_exe(), "-hide_banner", "-v", "error", "-nostdin",
             "-ss", f"{start:.3f}",
             "-i", str(source),
             "-t", f"{duration:.3f}",

@@ -60,7 +60,10 @@ def detect_scenes(source, cfg, duration=None, profile=None):
         attempts = [hw, None] if hw else [None]
 
         for accel in attempts:
-            cmd = [ffmpeg_exe(), "-hide_banner", "-v", "error"]
+            # -nostdin: the cuts are stored as the whole file's on exit
+            # 0, and ffmpeg's interactive 'q' would end the scan early
+            # there, with the cuts of its first part only.
+            cmd = [ffmpeg_exe(), "-hide_banner", "-v", "error", "-nostdin"]
             if accel:
                 cmd += ["-hwaccel", accel]
             # Pin the first video stream. Default selection picks the

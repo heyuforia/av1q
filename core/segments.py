@@ -278,8 +278,10 @@ def concat_segments(seg_dir, segments, out_path,
             out_path.unlink()
     except OSError:
         pass
+    # -nostdin: the joined picture is taken as whole on exit 0, and
+    # ffmpeg's interactive 'q' would end the copy early there.
     run_cmd([
-        ffmpeg_exe(), "-y", "-hide_banner", "-v", "error",
+        ffmpeg_exe(), "-y", "-hide_banner", "-v", "error", "-nostdin",
         "-f", "concat", "-safe", "0", "-i", str(lst),
         "-map", "0:v:0", "-c", "copy",
         "-output_ts_offset", us_ts(segments[0]["start_us"]),
@@ -340,9 +342,11 @@ def mux_with_source_streams(video, source, dest_tmp, probe=None,
         if cll:
             hdr += ["-content_light:v:0", content_light_str(cll)]
 
+    # -nostdin, as for the concat: a 'q' would leave a short output
+    # that is then renamed into place.
     def mux_cmd(maps, codecs):
         return [
-            ffmpeg_exe(), "-y", "-hide_banner", "-v", "error",
+            ffmpeg_exe(), "-y", "-hide_banner", "-v", "error", "-nostdin",
             *hdr, *offset, "-i", str(video), "-i", str(source),
             *maps, "-map_chapters", "1", "-map_metadata", "1",
             *codecs, str(dest_tmp),

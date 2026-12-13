@@ -499,9 +499,13 @@ def extract_samples(source, scenes, keyframes, cfg, file_hash=None):
             # rather than the first — while probe/encode/VMAF all use
             # v:0. Samples are video-only by contract: the sample path's
             # kbps math reads their whole byte size as video.
+            #
+            # -nostdin: a clip is taken as whole on exit 0, and ffmpeg's
+            # interactive 'q' would end the cut early there, with a
+            # valid short clip that the kept set then holds.
             run_cmd([
                 ffmpeg_exe(), "-y", "-hide_banner", "-v", "error",
-                "-ss", f"{seek:.3f}", "-i", str(source),
+                "-nostdin", "-ss", f"{seek:.3f}", "-i", str(source),
                 *(["-ss", f"{gate:.3f}"] if gate is not None else []),
                 "-t", f"{length:.3f}",
                 "-map", "0:v:0",
@@ -532,11 +536,13 @@ def extract_samples(source, scenes, keyframes, cfg, file_hash=None):
     )
     # Written under a temp name and renamed when whole, so an
     # interrupted concat never sits under the name a later run reuses.
+    # -nostdin, as for the clip cut: a 'q' would end the concat at exit
+    # 0, and the short file would take the kept name.
     tmp = out.with_suffix(".tmp.mkv")
     _temp_files.add(tmp)
     try:
         run_cmd([
-            ffmpeg_exe(), "-y", "-hide_banner", "-v", "error",
+            ffmpeg_exe(), "-y", "-hide_banner", "-v", "error", "-nostdin",
             "-f", "concat", "-i", str(concat_list),
             "-c", "copy", str(tmp),
         ])
@@ -620,8 +626,10 @@ def clean_sample_source(concat, meta, cfg):
         # as it would at the encode.
         frame = frame_facts(picture_timing(concat))
         fit = fit_filter(frame)
+        # -nostdin, as for the clip cut: a 'q' would leave a clean
+        # sample of the first clips only, kept as the search source.
         run_cmd([
-            ffmpeg_exe(), "-y", "-hide_banner", "-v", "error",
+            ffmpeg_exe(), "-y", "-hide_banner", "-v", "error", "-nostdin",
             *fit_input(frame), "-i", str(concat), "-map", "0:v:0",
             *(["-vf", fit] if fit else []),
             *out_args, str(tmp),

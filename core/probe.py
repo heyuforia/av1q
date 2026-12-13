@@ -68,8 +68,10 @@ def detect_hwaccel():
 
     for hw in candidates:
         try:
+            # -nostdin: a 'c' typed in the window makes ffmpeg wait for
+            # a line, and the timeout would then read as no decoder.
             r = subprocess.run(
-                [ffmpeg_exe(), "-hide_banner", "-hwaccel", hw,
+                [ffmpeg_exe(), "-hide_banner", "-nostdin", "-hwaccel", hw,
                  "-f", "lavfi", "-i", "nullsrc=s=16x16:d=0.01",
                  "-f", "null", "-"],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
@@ -465,9 +467,12 @@ def picture_timing(filepath):
     showinfo's config line and first frame line carry these facts, and
     -frames:v 1 stops the decode there. Raises RuntimeError when ffmpeg
     fails or decodes no frame.
+
+    -nostdin: a 'q' typed in the window could end the run before that
+    frame, and a 'c' makes ffmpeg wait for a line with no timeout here.
     """
     r = run_cmd([
-        ffmpeg_exe(), "-hide_banner", "-nostats", "-v", "info",
+        ffmpeg_exe(), "-hide_banner", "-nostats", "-v", "info", "-nostdin",
         "-i", str(filepath), "-map", "0:v:0", "-vf", "showinfo",
         "-frames:v", "1", "-f", "null", "-",
     ])

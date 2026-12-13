@@ -45,10 +45,13 @@ def cuda_scorer():
         if exe:
             picture = ["-f", "lavfi", "-i", "color=s=640x360:d=0.2"]
             try:
+                # -nostdin: a 'q' typed in the window would end the run
+                # at exit 0 with nothing scored, and a 'c' would hold it
+                # to the timeout.
                 with suppress_win_error_dialog():
                     r = subprocess.run(
                         [str(exe), *_CUDA_DEVICE, "-v", "error",
-                         "-hide_banner", *picture, *picture,
+                         "-hide_banner", "-nostdin", *picture, *picture,
                          "-filter_complex",
                          "[0:v]format=yuv420p,hwupload[r];"
                          "[1:v]format=yuv420p,hwupload[d];"
@@ -195,7 +198,10 @@ def measure_vmaf(ref, dist, meta, subsample, threads, cache_dir):
         gpu_error = None
         for gpu, accel in attempts:
             cmd = [gpu, *_CUDA_DEVICE] if gpu else [ffmpeg_exe()]
-            cmd += ["-v", "error", "-hide_banner"]
+            # -nostdin: the log is read as the whole measurement on exit
+            # 0, and ffmpeg's interactive 'q' would end the run there
+            # with a log of the first frames only.
+            cmd += ["-v", "error", "-hide_banner", "-nostdin"]
             if accel:
                 cmd += ["-hwaccel", accel]
             cmd += [*fit_input(meta), "-i", str(ref)]
