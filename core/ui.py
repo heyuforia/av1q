@@ -238,11 +238,11 @@ def probe_status(q, text):
     _screen.status = True
 
 
-def probe_row(q, vm, size, kbps, color="", skipped=False):
+def probe_row(q, vm, size, kbps, color="", skipped=False, note=""):
     """One row of the probe table. color paints the VMAF mean (the
     pass color of a full encode). A mean that is not a number reads as
     skipped when no measurement was asked for, else as unmeasured (its
-    reason is already printed)."""
+    reason is already printed). note follows the last column."""
     if math.isfinite(vm["mean"]):
         scores = (
             f"{BOLD}{color}{vm['mean']:>{_VMAF_W}.2f}{RESET}"
@@ -254,7 +254,7 @@ def probe_row(q, vm, size, kbps, color="", skipped=False):
     begin()
     print(
         f"{probe_lead(q)}{scores}{fmt_size(size):>{_SIZE_W}}"
-        f"{kbps or '':>{_KBPS_W}}"
+        f"{kbps or '':>{_KBPS_W}}{f'  {note}' if note else ''}"
     )
 
 

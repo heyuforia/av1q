@@ -370,8 +370,11 @@ def search(source, meta, target, enc_func, cfg, engine,
         kbps = None
         if src_duration > 1:
             kbps = measured_kbps(dst, src_duration, tag)
-        ui.probe_row(grid.fmt(q), vm, size, kbps, skipped=not measure)
 
+        # A probe under the floor says so on its own row: the bitrate it
+        # needed, which is the floor as this search reads it, and the
+        # highest quantizer the search can still take.
+        floor_note = ""
         if kbps:
             bitrate_points[q] = kbps
 
@@ -381,14 +384,14 @@ def search(source, meta, target, enc_func, cfg, engine,
             if kbps < ef:
                 floor_cap = min(floor_cap, grid.quantize(q - grid.step))
                 if not meets_floor(kbps):
-                    ui.row(
-                        "bitrate",
-                        f"{kbps} kbps {'sample' if tag else 'video'} at"
-                        f" {engine.qname} {grid.fmt(q)} is below the"
-                        f" {min_kbps} kbps floor (threshold {int(ef)} kbps),"
-                        f" capping at {engine.qname}"
-                        f" {BOLD}{grid.fmt(floor_cap)}{RESET}",
+                    floor_note = (
+                        f"{DIM}needs {int(ef)}, max {engine.qname}{RESET}"
+                        f" {grid.fmt(floor_cap)}"
                     )
+        ui.probe_row(
+            grid.fmt(q), vm, size, kbps, skipped=not measure,
+            note=floor_note,
+        )
 
         return q, vm
 
