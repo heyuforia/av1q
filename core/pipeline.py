@@ -35,8 +35,9 @@ from .cache import load_cache, recommended_matches
 from .calibrate import (
     DECAY_MAX, DECAY_MIN, OFFSET_MAX, RATIO_MAX, RATIO_MIN,
     calibration_offset, decay_prior, file_calibration, ratio_prior,
-    load_global_calibration, pair_sampled_as, record_sample_pair,
-    scene_offset_center, update_global_calibration, vmaf_slope_prior,
+    load_global_calibration, pair_sampled_as, ratio_bias_scale,
+    record_sample_pair, scene_offset_center, update_global_calibration,
+    vmaf_slope_prior,
 )
 from .constants import (
     BITRATE_BAND, COMPLEXITY_MARGIN_FLOOR, DECAY_MIN_SPAN, DEFAULT_VMAF_SLOPE,
@@ -951,10 +952,14 @@ def process_videos(cfg, engine):
                 # EVEN_SAMPLE_MARGIN's implied ratio however many of them
                 # had been measured — a fixed 5% cushion that on a real
                 # file sat 9% off the truth, capped the search a step
-                # early and cost a second full encode.
+                # early and cost a second full encode. A scene cohort's
+                # ratio is read through this file's own bias
+                # (ratio_bias_scale): a sample cooler than its file
+                # predicts a richer video than a hotter one does.
                 rat_prior, rat_src = ratio_prior(
                     file_cal, global_cal, search_margin,
                     even=even_sampling, mini=mini_sampling, sample=sample_id,
+                    bias_scale=ratio_bias_scale(bias, cfg["bitrate_margin"]),
                 )
                 if (min_kbps and rat_prior is not None and rat_src != "per-file"
                         and abs(rat_prior - 1.0 / search_margin) >= 0.01):
@@ -1250,12 +1255,17 @@ def process_videos(cfg, engine):
             # representative (evenly-spaced) measurements into the scene
             # cohort would dilute the selection bias it exists to
             # measure and mis-aim every scene-sampled file after them.
+            # A scene cohort takes the ratio through the bias the search
+            # read (ratio_bias_scale), from the search's own record: a
+            # resume never sampled.
             if new:
                 update_global_calibration(
                     cal_root,
                     vmaf_offset=new.get("vmaf_offset"),
                     ratio=new.get("ratio"),
                     **pair_mode,
+                    bias_scale=ratio_bias_scale(
+                        pair.get("bias"), cfg["bitrate_margin"]),
                 )
                 global_cal = load_global_calibration(cal_root)
 

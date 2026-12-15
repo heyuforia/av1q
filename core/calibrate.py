@@ -318,8 +318,42 @@ def vmaf_slope_prior(per_file_cal):
 RATIO_MIN, RATIO_MAX = 0.5, 1.3
 
 
+def ratio_bias_scale(bias, reference_bias):
+    """The factor a scene cohort's ratio is learned and read through:
+    this file's selection bias (sampling.complexity_bias), bounded.
+
+    A sample hotter than its file encodes richer than the file, and a
+    cooler one leaner, so the sample→full ratio falls as the bias rises,
+    about one for one: the law complexity_bias_margin already holds. A
+    plain average of the ratio cannot see that. It aims a file whose
+    sample is cooler than its average like one whose sample is hotter,
+    and each lands on its own side of the bitrate band. On 14 real
+    scene-sampled files, all held by the floor, bias ran from 0.90 to
+    1.16 and ratio from 1.16 down to 0.90. Aimed by the plain average,
+    the first full encode of seven left the band; in a replay of their
+    logged pairs aimed through the bias, that of four.
+
+    So the scene cohorts hold the ratio of a sample at bias 1.0: each
+    file's ratio times this factor goes in (update_global_calibration),
+    and the average divided by the next file's factor comes out
+    (ratio_prior).
+
+    Bounded to reference_bias on both sides, the most the cold start
+    believes of the proxy (cfg["bitrate_margin"], the upper bound of
+    complexity_bias_margin and the reference of scene_offset_center).
+    1.0 when the bias is unmeasurable: the file is then learned and
+    aimed as its ratio stands. The bias can come from the JSON cache (a
+    resumed file's search record), so anything but a number counts as
+    unmeasurable.
+    """
+    if (not isinstance(bias, (int, float)) or not reference_bias
+            or reference_bias <= 1.0):
+        return 1.0
+    return clamp(bias, 1.0 / reference_bias, reference_bias)
+
+
 def ratio_prior(per_file_cal, global_cal, margin, even=False, mini=False,
-                sample=None):
+                sample=None, bias_scale=1.0):
     """Pick the sample→full bitrate ratio for the search's floor threshold,
     the one ratio effective_sample_floor divides the floor by.
 
@@ -329,6 +363,11 @@ def ratio_prior(per_file_cal, global_cal, margin, even=False, mini=False,
     average is shrunk toward the margin-implied ratio (1/margin — what
     effective_sample_floor would otherwise assume) by
     n/(n+COHORT_SHRINK_K).
+
+    A scene cohort's average is the ratio at bias 1.0, so it is first
+    divided by `bias_scale`, this file's own (ratio_bias_scale), and
+    kept inside the ratio's sanity range. The even cohorts hold plain
+    ratios and ignore it.
 
     This is the cross-file half of the sample→full bitrate calibration. The
     cohort already learns the ratio after every file
@@ -365,13 +404,16 @@ def ratio_prior(per_file_cal, global_cal, margin, even=False, mini=False,
             n = global_cal.get(k_n)
             if not isinstance(n, int) or n < 1:
                 n = 1
+            label = f"cohort n={n}"
             if even:
                 implied = 1.0
             else:
                 implied = 1.0 / margin if margin and margin > 0 else 1.0
+                g = clamp(g / bias_scale, RATIO_MIN, RATIO_MAX)
+                if abs(bias_scale - 1.0) >= 0.005:
+                    label += f" at bias {bias_scale:.2f}"
             w = n / (n + COHORT_SHRINK_K)
             shrunk = g * w + implied * (1 - w)
-            label = f"cohort n={n}"
             if abs(g - shrunk) >= 0.005:
                 label += f", blended from {g:.2f}"
             return shrunk, label
@@ -379,7 +421,8 @@ def ratio_prior(per_file_cal, global_cal, margin, even=False, mini=False,
 
 
 def update_global_calibration(root, vmaf_offset=None, ratio=None,
-                              decay=None, even=False, mini=False):
+                              decay=None, even=False, mini=False,
+                              bias_scale=1.0):
     """Roll new measurements into the engine's cohort calibration file.
 
     Per-file calibration only helps on re-runs of the same file. The
@@ -392,8 +435,15 @@ def update_global_calibration(root, vmaf_offset=None, ratio=None,
     split on purpose: it measures how this ENGINE's quantizer maps to
     bitrate, which is the same physics however the file was sampled, so
     both modes feed and read one shared average.
+
+    A scene cohort takes `ratio` times `bias_scale`, the measured file's
+    own (ratio_bias_scale): the ratio its sample would read at bias 1.0,
+    kept inside the ratio's sanity range, where ratio_prior reads the
+    average. The even cohorts take the ratio as measured.
     """
     g = load_global_calibration(root)
+    if ratio is not None and not even:
+        ratio = clamp(ratio * bias_scale, RATIO_MIN, RATIO_MAX)
 
     def roll(key, n_key, val):
         if val is None:
