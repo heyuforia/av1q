@@ -56,7 +56,6 @@ from .sampling import (
     choose_samples, complexity_bias, complexity_bias_margin, extract_samples,
     sample_identity, sampling_plan,
 )
-from .sharpen import sharpen_token
 from .tools import have_ffmpeg, local_ffmpeg_dir, missing_ffmpeg_components
 from . import ui
 from .ui import (
@@ -321,13 +320,13 @@ def process_videos(cfg, engine):
             # Output names carry the crop token so cropped and uncropped
             # encodes of the same source never collide (flipping
             # --no-crops between runs used to confuse the skip-existing
-            # check), and the sharpening token for the same reason: both
-            # change the picture itself, so a sharpened and a plain
-            # encode sit side by side for an A/B. Before probing, the
-            # sidecar is the best crop expectation; rebound after crop
-            # resolution (--auto-crop may just have written one).
+            # check). The sharpening stays out of the name by choice, so
+            # a sharpened and a plain encode share one name and the later
+            # run replaces the file (see record_output). Before probing,
+            # the sidecar is the best crop expectation; rebound after
+            # crop resolution (--auto-crop may just have written one).
             def make_dst_path(crop):
-                token = crop_token(crop) + sharpen_token(cfg.get("sharpen"))
+                token = crop_token(crop)
                 return lambda q: out_dir / engine.dst_name(
                     filepath.stem, q, token, ext
                 )
@@ -548,9 +547,9 @@ def process_videos(cfg, engine):
                 ui.row("hdr", f"{DIM}{hdr_note}{RESET}")
 
             # Which settings made the file at each output name. A name
-            # carries only the quantizer, the crop and the sharpening, so
-            # a file another run left under other settings (film grain,
-            # preset, tune) sits at the exact name this run would write.
+            # carries only the quantizer and the crop, so a file another
+            # run left under other settings (film grain, preset, tune,
+            # sharpening) sits at the exact name this run would write.
             # It is reused only when this record says these settings made
             # it at its current size; anything else is encoded again.
             #

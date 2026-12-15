@@ -106,7 +106,7 @@ python av1q.py --sharpen 0.3
 python av1q.py --sharpen 0
 ```
 
- VMAF is measured against the source sharpened the same way, so the quality target still means what it says. Measured against the original, the score would count the sharpening itself and not only the encode, and the search would follow that. The encoder has to keep the added edge detail, so expect larger files at the same target wherever VMAF sets the size; where the bitrate floor sets it, the size stays the same. Sharpened outputs carry `_sharp0.5` in their name and sit beside unsharpened ones, so the two are easy to compare by eye.
+ VMAF is measured against the source sharpened the same way, so the quality target still means what it says. Measured against the original, the score would count the sharpening itself and not only the encode, and the search would follow that. The encoder has to keep the added edge detail, so expect larger files at the same target wherever VMAF sets the size; where the bitrate floor sets it, the size stays the same. The output name does not show the sharpening, so a sharpened and an unsharpened encode of the same file into the same folder share one name, and the later run replaces the earlier file.
 
 ### Options
 

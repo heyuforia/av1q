@@ -25,7 +25,7 @@ def parse_strength(raw):
 
 
 def sharpen_token(strength):
-    """Filename and cache-key token for a strength ('' when off), e.g.
+    """Engine-signature token for a strength ('' when off), e.g.
     '_sharp0.5'. The launchers round the strength to two decimals, so
     one strength always spells one token."""
     return f"_sharp{strength:g}" if strength else ""
